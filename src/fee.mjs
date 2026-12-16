@@ -7,6 +7,8 @@
 // Unlike a job board, enforcement here is by the paid party: an honest exit refuses to activate a lock whose fee is
 // missing or short (see subscription.mjs verifyLock), so a client cannot skip the fee and still get service.
 
+import tracCrypto from 'trac-crypto-api';
+
 export const FEE_BPS = 500n; // basis points: 500 / 10,000 = 5%
 const BPS = 10_000n;
 
@@ -22,6 +24,13 @@ export const feePercent = () => `${Number(FEE_BPS) / 100}%`;
 
 /** Network prefix of a Trac address ("trac", "testtrac"), or null. */
 export const prefixOf = address => /^([a-z]{1,16})1/.exec(address ?? '')?.[1] ?? null;
+
+/** Is this a well-formed Trac address (bech32m checksum, 32-byte key), optionally with the given prefix? */
+export function isAddress(address, prefix = null) {
+  if (typeof address !== 'string' || address.length > 120) return false;
+  if (prefix !== null && prefixOf(address) !== prefix) return false;
+  return tracCrypto.address.isValid(address) && tracCrypto.address.canDecode(address);
+}
 
 /** Fee recipient for the network an address belongs to, or null when there is none. */
 export function feeRecipientFor(address, recipients = FEE_RECIPIENTS) {

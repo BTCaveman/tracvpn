@@ -4,97 +4,201 @@
 
 > Community app on Trac Network. It is not made by, or affiliated with, Trac Systems.
 
-A peer-to-peer VPN on Trac Network. Clients buy **day passes** or **monthly plans** from exit operators and pay
-in TNK through Trac's native HTLC escrow. Traffic runs over end-to-end encrypted HyperDHT connections, with no
-servers or accounts in between.
+A peer-to-peer VPN on Trac Network. You buy a **day pass** or a **monthly plan** from an exit operator and pay in
+TNK through Trac's native hash-lock escrow (HTLC). Your apps then reach the internet through a SOCKS5 proxy on your
+own computer, over end-to-end encrypted HyperDHT connections to the exit. There are no company servers and no
+accounts: your Trac wallet pays and receives refunds.
 
-> **Status:** testnet only. Mainnet needs Trac's MSB 0.3 (native HTLC). As of 2026-12-15 the public mainnet RPC
-> (`tracapi.trac.network`) does not serve HTLC, so mainnet plans cannot be bought yet.
+> **Status: testnet only.** TracVPN needs Trac's MSB 0.3 (native HTLC). As of 2026-12-15 the public mainnet RPC does
+> not serve HTLC, so mainnet plans cannot be bought yet. The spending limit on mainnet starts at 0 TNK.
 
-## How it works
+**What it is not.** TracVPN is a proxy, not a system-wide VPN. Only apps you set to use the proxy go through it.
+Other apps, and DNS lookups in apps without remote DNS, use your normal connection.
 
-- **A plan is one HTLC escrow.** The client locks the price for the operator (`ca`), adds a 5% platform fee
-  (`fa`/`fr`), and signs the plan into the lock's metadata: plan, start epoch, and up to 3 device keys. Nobody can
-  change these after locking.
-- **Activation.** The client hands the lock's secret to the exit. The exit checks the escrow on chain (payee, price,
-  fee, plan, timing, device) and claims it. From then on, any exit of that operator admits the plan's devices until
-  the plan ends (day: 480 epochs; month: 14,400 epochs, at 3-minute epochs) plus ~9 minutes of grace.
-- **Refunds.** If the exit never activates the plan, the client takes the full price and fee back after the claim
-  window (~1 hour). Only the 0.03 TNK network fee for the lock is spent.
-- **Costs.** Locking pays one MSB network fee (0.03 TNK). Claim and refund pay none. Example: a 1.5 TNK day pass costs
-  the client 1.5 + 0.075 fee + 0.03 network = **1.605 TNK**; the operator receives **1.5**, the platform **0.075**.
-- **Tunnels.** Each TCP connection is its own Noise-encrypted HyperDHT connection to the exit, authenticated by the
-  device key. The client exposes a SOCKS5 proxy on 127.0.0.1. Names are resolved at the exit, so there are no local
-  DNS leaks for apps that use `socks5h` or `--socks5-hostname`.
+## Quick start (testnet)
 
-## Safety
+You need Node.js 22.13 or newer.
 
-**Exit operators**
-- An exit is off until `tracvpn config exit.enabled true`. It forwards other people's traffic from your internet
-  connection, so only run one where you are allowed to.
-- It never connects to private, loopback, link-local, CGNAT, multicast, reserved or cloud-metadata addresses
-  (IPv4 and IPv6, including IPv4-mapped, NAT64, 6to4 and Teredo forms), nor to its own public address.
-- It resolves names itself and connects to the exact address it checked, so DNS rebinding can't get round the
-  block list. A name with any blocked address is refused.
-- It refuses mail ports 25, 465 and 587.
-- It limits connections per device and in total, and the handshake has a timeout.
-- It logs no destinations, secrets or payloads. It keeps byte counts per device only.
+```sh
+git clone https://github.com/BTCaveman/tracvpn && cd tracvpn
+npm ci --ignore-scripts                                # see "Dependencies" below
+npm link                                               # optional: puts "tracvpn" on your PATH
 
-**Clients**
-- The SOCKS proxy listens only on 127.0.0.1 or ::1.
+tracvpn init        # wallet + device key; asks for an optional wallet password (recommended)
+tracvpn doctor      # says what is still missing, and how to fix it
+```
 
-**Local data** (`~/.tracvpn`, or `$TRACVPN_HOME`)
-- The folder is 0700 and every file is 0600.
-- Plan secrets are encrypted at rest with a key derived from the wallet.
-- Key files that other users can read are refused.
-- Set `TRACVPN_WALLET_PASSWORD` to password-protect the wallet. Back up `~/.tracvpn/wallet/keypair.json`.
+`doctor` usually leaves two steps:
 
-## Use (testnet)
+1. **A Trac node.** `tracvpn config rpcUrl <url>` (see [Get a Trac node](#get-a-trac-node)).
+2. **Test TNK.** Send some to the address `tracvpn init` printed (see [Get test TNK](#get-test-tnk)).
 
-You need a Trac MSB 0.3 RPC node for testnet. Run your own, bound to localhost only:
+Then, with an exit key from an exit operator:
+
+```sh
+tracvpn info <exit key>                        # operator, prices, and the full cost of each plan
+tracvpn exits add work <exit key>              # optional: a short name for it
+tracvpn buy work --plan day                    # shows the full cost and the terms, asks y/N, then pays
+tracvpn connect                                # SOCKS5 proxy on 127.0.0.1:1080, prints app settings
+tracvpn check                                  # in another terminal: the address websites now see
+```
+
+Point an app at the proxy:
+
+- **curl**: `curl --proxy socks5h://127.0.0.1:1080 https://example.com` (`socks5h` resolves names at the exit)
+- **Firefox**: Settings → Network Settings → Manual proxy → SOCKS Host `127.0.0.1`, port `1080`, SOCKS v5, and tick
+  "Proxy DNS when using SOCKS v5"
+- **Chrome**: start it with `--proxy-server="socks5://127.0.0.1:1080"`
+
+Other apps on your computer can use the proxy too. `tracvpn connect --auth` adds a generated username and password.
+
+Without a terminal (scripts, agents), `buy` never asks: it needs `--yes` and `--max-total <TNK>`, and pays only if
+the total is at most that.
+
+## Plans and payment
+
+| Plan | Length | Paid as | Locks (network fees) |
+|------|--------|---------|----------------------|
+| Day pass | 480 epochs (≈ 24 h) | one lock | 1 × 0.03 TNK |
+| Monthly | 14,400 epochs (≈ 30 days) | four weekly locks, all paid up front | 4 × 0.03 TNK |
+
+- **Total cost** = the operator's price + a **5% TracVPN platform fee** + **0.03 TNK** Trac network fee per lock.
+  Example: a 1.5 TNK day pass costs 1.5 + 0.075 + 0.03 = **1.605 TNK**. The operator receives 1.5, the platform
+  0.075. A 20 TNK month costs 20 + 1 + 0.12 = **21.12 TNK**.
+- **The plan starts when you pay**, not when you first connect.
+- **Activation.** Each lock has its own secret. Your computer gives the exit the secret of week 1 right away, and of
+  each later week shortly before it begins. The exit checks the lock on chain and claims it. A monthly plan's later
+  weeks are released only while TracVPN runs on one of your devices.
+- **Signed prices.** Every price comes as a quote signed by the exit's key and is written into the lock. A paid plan
+  keeps its terms even if the operator changes prices later.
+- **Devices.** A plan covers this device plus up to 2 more, fixed when paying (`--device <key>`, where the key comes
+  from `tracvpn address` on that device). Move the plan to them with `tracvpn plans share <planId>` here and
+  `tracvpn plans add <token>` there. The token carries no secrets.
+- **Refunds.** A lock the exit never activated returns to your wallet in full (price and fee) after its refund time:
+  about 1 hour after it should have started. `tracvpn refund` shows exactly what comes back before doing anything.
+  **Activated parts are not refundable**, even if the exit goes offline later. The 0.03 TNK network fees are never
+  returned. Your wallet can refund your locks even if this computer lost its plan records.
+- **Interrupted purchases.** If paying is interrupted (crash, sleep, lost connection), TracVPN blocks buying again
+  until `tracvpn plans --recover` has checked what reached the chain. That way you never pay twice by accident.
+
+Fees, prices and the 5% platform fee are fixed in the code (`src/fee.mjs`, `src/plans.mjs`). The fee goes to
+`trac16qdfd6327q8w2p38qk48nv5ksumpx47e2mqa72u8hm4lvsjau0gs5h25m7` on mainnet, and to the same key as
+`testtrac16qdfd6327q8w2p38qk48nv5ksumpx47e2mqa72u8hm4lvsjau0gsthyfnt` on testnet.
+
+## Get a Trac node
+
+TracVPN talks to the chain through an MSB 0.3 RPC endpoint with native HTLC. Use one you trust: it tells TracVPN the
+state of your locks. You can run your own, bound to localhost only:
 
 ```sh
 cd node_modules/trac-msb
 node msb.mjs --stores-directory ~/.tracvpn/msb-testnet --rpc --host 127.0.0.1 --port 5170 --network testnet
+tracvpn config rpcUrl http://127.0.0.1:5170
 ```
 
-Then:
+`tracvpn config checkRpcUrl <url>` adds a second, independent node. Exits then claim only when both agree.
+
+## Get test TNK
+
+Test TNK has no value. Get some from the Trac community's testnet faucet or channels (see tracsystems.io), and send
+it to your `testtrac1…` address. `tracvpn balance` shows when it has arrived.
+
+## Run an exit
+
+An exit sells plans and forwards paying clients' traffic **from your internet connection**. Websites, abuse
+desks and authorities will see your IP address. Only run one where you are allowed to: check your ISP's or host's
+terms and your local law, and consider a VPS rented for the purpose. The operator is responsible for what they
+relay.
 
 ```sh
-tracvpn init                                   # wallet + device key (prints your testtrac1… address)
-
-# exit operator
-tracvpn config exit.prices.day 1.5
+tracvpn config exit.prices.day 1.5            # at least 0.6 TNK
 tracvpn config exit.prices.month 20
-tracvpn config exit.enabled true
-tracvpn exit                                   # prints the exit key to give clients
-
-# client
-tracvpn info <exit key>
-tracvpn buy <exit key> --plan day --max-price 2          # shows the cost, pays nothing
-tracvpn buy <exit key> --plan day --max-price 2 --yes    # pays and activates
-tracvpn connect --port 1080
-curl --socks5-hostname 127.0.0.1:1080 https://example.com
-tracvpn plans
-tracvpn refund <lock id>                       # only for a plan the exit never activated
+tracvpn config exit.payoutAddress <trac1…>    # optional: where earnings go (default: this wallet)
+tracvpn config exit.dailyGbCap 20             # optional: fair-use cap per plan per day
+tracvpn config exit.enabled true              # prints the exit key to give clients
+tracvpn exit                                  # runs until Ctrl-C; prints a summary every 10 minutes
 ```
+
+What the exit enforces:
+
+- It never connects to private, loopback, link-local, CGNAT, multicast, reserved or cloud-metadata addresses, nor to
+  any address or network of its own machine. This covers IPv4-mapped, NAT64, 6to4, Teredo and SIIT forms of IPv6.
+- It resolves names itself and connects to the exact address it checked, so DNS rebinding cannot get round the block
+  list. A name with any blocked address is refused, and only fully qualified public names are accepted.
+- IPv4 only, unless `exit.ipv6 true`.
+- It refuses the ports Tor exits refuse by default: mail (25, 465, 587), NNTP, Windows file sharing and common
+  file-sharing ports.
+- It limits connections per device, per plan and in total, caps handshakes from strangers, and times out idle flows.
+- It logs no destinations, secrets or payloads. It keeps byte counts per device only.
+- It keeps a ledger of the plans it admitted, so a restart does not cut paying clients off.
+
+## Use with AgentHub
+
+TracVPN is packaged for AgentHub (`agenthub.json`). AgentHub runs `tracvpn start` as a background service, and agents
+use the `vpn_*` MCP tools described in [SKILL.md](SKILL.md). Money tools (`vpn_buy`, `vpn_renew`, `vpn_refund`)
+need the exact amount the user approved, and every purchase stays within `limits.maxPlanTnk`, which only the user can
+raise. The exit is the optional `exit` feature, off by default.
+
+## Your data
+
+Everything is in `~/.tracvpn` (or `$TRACVPN_HOME`, or `--data <dir>`). The folder is 0700 and every file 0600.
+TracVPN refuses a data folder or key file that other users can read.
+
+| File | What it is | Back it up? |
+|------|-----------|-------------|
+| `wallet/keypair.json` | Trac wallet: pays, receives refunds and earnings | **Yes** |
+| `plans.json` (+ `.bak`) | your plans, with lock secrets encrypted by a key derived from the wallet | **Yes** |
+| `device-key.json` | this computer's VPN identity | optional |
+| `exit-key.json` | an exit's identity; clients pay this key | **Yes**, if you run an exit |
+| `config.json` | settings | optional |
+
+Wallet password: set `TRACVPN_WALLET_PASSWORD_FILE` to a 0600 file holding it, or `TRACVPN_WALLET_PASSWORD`, or type
+it when asked. TracVPN removes both variables from its environment once read.
+
+## Commands
+
+```
+tracvpn init | address | balance | status | doctor
+tracvpn config [<key> <value>]
+tracvpn exits [add <name> <exitKey> | remove <name>]
+tracvpn info <exit>
+tracvpn buy <exit> --plan day|month [--max-total <TNK>] [--device <key>]... [--yes]
+tracvpn connect [--plan-id <id>] [--port 1080] [--auth]
+tracvpn check [--port 1080] [--auth <user:pass>]
+tracvpn plans [--recover | --complete <planId> | share <planId> | add <token>]
+tracvpn refund [<planId|lockId|all>] [--yes]
+tracvpn exit
+tracvpn start | stop | health | mcp | key info | version
+tracvpn help [<command>]
+```
+
+Every command takes `--json`, `--data <dir>` and `--help`. Exit codes: 0 ok, 1 error, 2 usage, 10 paid but not
+active yet, 11 paid only in part.
+
+## Dependencies
+
+`trac-msb` is pinned to an exact commit. `npm ci --ignore-scripts` installs without running any package's install
+scripts; TracVPN does not need them (its native modules ship prebuilt). Use npm 11; npm 12 refuses the tarball
+dependencies Trac packages use.
 
 ## Development
 
 ```sh
-npm ci
-npm test     # unit + end-to-end tests; all local (127.0.0.1 HyperDHT testnet and a mock MSB), no internet
+npm ci --ignore-scripts
+npm test     # unit and end-to-end tests, all on this machine (127.0.0.1 HyperDHT testnet and a mock MSB)
 ```
 
-The 5% platform fee goes to `trac16qdfd6327q8w2p38qk48nv5ksumpx47e2mqa72u8hm4lvsjau0gs5h25m7` on mainnet, and
-to the same key as `testtrac16qdfd6327q8w2p38qk48nv5ksumpx47e2mqa72u8hm4lvsjau0gsthyfnt` on testnet
-(`src/fee.mjs`).
+See [SECURITY.md](SECURITY.md) to report a vulnerability, [THREAT_MODEL.md](THREAT_MODEL.md) for what TracVPN
+protects against, and [CHANGELOG.md](CHANGELOG.md).
 
 ## Not built yet
 
-- Full-device VPN (TUN)
+- System-wide VPN (TUN)
 - Pay-per-GB plans
-- Operator bonds and slashing
-- Exit discovery and listings
+- Exit directory and reputation
+- Operator bonds
 - Mainnet (waits for MSB 0.3 on mainnet)
-- AgentHub packaging
+
+## License
+
+MIT

@@ -1,0 +1,238 @@
+{
+  "spec": 1,
+  "id": "tracvpn",
+  "name": "TracVPN",
+  "version": "0.2.0",
+  "description": "Peer-to-peer VPN on Trac: buy day or monthly plans from exit operators with TNK hash-lock escrow, browse via a local SOCKS5 proxy.",
+  "toolPrefix": "vpn",
+  "license": "MIT",
+  "homepage": "https://github.com/BTCaveman/tracvpn",
+  "source": {
+    "type": "github",
+    "repo": "BTCaveman/tracvpn",
+    "tag": "v0.2.0",
+    "sha256": "TO_BE_FILLED_BY_REGISTRY_BUILD"
+  },
+  "runtime": {
+    "node": ">=22.13",
+    "install": "npm-ci"
+  },
+  "paths": {
+    "data": "{home}/.tracvpn",
+    "config": "{data}/config.json"
+  },
+  "skill": "SKILL.md",
+  "icon": "assets/icon.svg",
+  "run": {
+    "start": {
+      "argv": [
+        "{node}",
+        "{app}/bin/tracvpn.mjs",
+        "start",
+        "--data",
+        "{data}"
+      ],
+      "mode": "foreground"
+    },
+    "stop": {
+      "argv": [
+        "{node}",
+        "{app}/bin/tracvpn.mjs",
+        "stop",
+        "--data",
+        "{data}"
+      ]
+    },
+    "status": {
+      "argv": [
+        "{node}",
+        "{app}/bin/tracvpn.mjs",
+        "status",
+        "--json",
+        "--data",
+        "{data}"
+      ],
+      "json": true,
+      "running": "running"
+    },
+    "logs": {
+      "captured": true
+    },
+    "health": {
+      "argv": [
+        "{node}",
+        "{app}/bin/tracvpn.mjs",
+        "health",
+        "--data",
+        "{data}"
+      ],
+      "expect": "running"
+    }
+  },
+  "mcp": {
+    "transport": "stdio",
+    "argv": [
+      "{node}",
+      "{app}/bin/tracvpn.mjs",
+      "mcp",
+      "--data",
+      "{data}"
+    ],
+    "startsApp": false
+  },
+  "features": [
+    {
+      "id": "exit",
+      "title": "Run an exit",
+      "description": "Sell VPN plans: forward paying clients' traffic from this computer's internet connection. Off by default. Only turn it on where you are allowed to relay other people's traffic; it is attributed to your IP address."
+    }
+  ],
+  "keys": [
+    {
+      "id": "wallet",
+      "label": "Trac wallet (pays for plans, receives refunds and exit earnings)",
+      "kind": "trac-wallet",
+      "files": [
+        "{data}/wallet/keypair.json"
+      ],
+      "public": {
+        "argv": [
+          "{node}",
+          "{app}/bin/tracvpn.mjs",
+          "key",
+          "info",
+          "--data",
+          "{data}"
+        ],
+        "json": true
+      },
+      "check": {
+        "argv": [
+          "{node}",
+          "{app}/bin/tracvpn.mjs",
+          "key",
+          "info",
+          "--data",
+          "{data}",
+          "--file",
+          "{keyFile}"
+        ],
+        "json": true
+      }
+    },
+    {
+      "id": "plans",
+      "label": "Plan store (unlock secrets for paid plans; needed to activate later parts and to refund)",
+      "kind": "other",
+      "files": [
+        "{data}/plans.json",
+        "{data}/plans.json.bak"
+      ]
+    },
+    {
+      "id": "device",
+      "label": "Device key (this computer's VPN identity)",
+      "kind": "other",
+      "files": [
+        "{data}/device-key.json"
+      ]
+    },
+    {
+      "id": "exit",
+      "label": "Exit key (identity clients pay; keep it to keep your customers)",
+      "kind": "other",
+      "files": [
+        "{data}/exit-key.json"
+      ]
+    }
+  ],
+  "secrets": [
+    {
+      "env": "TRACVPN_WALLET_PASSWORD",
+      "label": "Wallet password",
+      "required": false,
+      "help": "Optional but recommended: encrypts the Trac wallet file. Set it before the first start; it cannot be added to an existing wallet."
+    }
+  ],
+  "permissions": {
+    "network": [
+      "p2p",
+      "localhost",
+      "web",
+      "node1.hyperdht.org",
+      "node2.hyperdht.org",
+      "node3.hyperdht.org",
+      {
+        "fromFile": "config.json",
+        "jsonPath": "$.rpcUrl"
+      },
+      {
+        "fromFile": "config.json",
+        "jsonPath": "$.checkRpcUrl"
+      }
+    ],
+    "money": true,
+    "moneyTools": [
+      "vpn_buy",
+      "vpn_renew",
+      "vpn_refund"
+    ],
+    "files": [],
+    "processes": [],
+    "installScripts": [
+      "trac-msb",
+      "protobufjs"
+    ]
+  },
+  "tabs": [
+    {
+      "id": "plans",
+      "label": "Plans"
+    }
+  ],
+  "panels": [
+    {
+      "type": "kv",
+      "title": "You",
+      "wide": true,
+      "source": {
+        "tool": "vpn_panel",
+        "args": {
+          "name": "you"
+        },
+        "path": "panel"
+      }
+    },
+    {
+      "type": "table",
+      "title": "My plans",
+      "tab": "plans",
+      "wide": true,
+      "source": {
+        "tool": "vpn_panel",
+        "args": {
+          "name": "plans"
+        },
+        "path": "panel"
+      }
+    }
+  ],
+  "install": {
+    "agentGuide": "docs/INSTALL-AGENT.md",
+    "checks": [
+      {
+        "label": "TracVPN answers",
+        "argv": [
+          "{node}",
+          "{app}/bin/tracvpn.mjs",
+          "version",
+          "--json"
+        ],
+        "expect": "version"
+      }
+    ]
+  },
+  "compatibility": {
+    "agentHub": ">=0.2.2"
+  }
+}

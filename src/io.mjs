@@ -3,24 +3,31 @@
 
 /**
  * Reads exact byte counts from the start of a stream, then hands the stream over with any bytes it read past the
- * request. Bounded: a read longer than `maxBytes`, or one that does not finish within `timeoutMs`, fails.
+ * request. The stream is paused whenever no read is waiting, so bytes that arrive while the caller is busy (for
+ * example while the exit resolves and connects) stay in the stream instead of being dropped, and an end of stream
+ * seen during the handshake is remembered and handed over. Bounded: a field longer than `maxBytes`, more than
+ * `maxBytes + 64 KiB` buffered, or a handshake that does not finish within `timeoutMs` in total, fails and destroys
+ * the stream.
  */
 export class ByteReader {
   constructor(stream, { maxBytes = 4096, timeoutMs = 15_000 } = {}) {
     this.stream = stream;
     this.maxBytes = maxBytes;
-    this.timeoutMs = timeoutMs;
     this.buffered = Buffer.alloc(0);
-    this.total = 0;
     this.waiter = null;
     this.failed = null;
+    this.ended = false;
+    this.released = false;
+    this.timer = setTimeout(() => this.#fail(new Error('Handshake timed out.'), true), timeoutMs);
     this.onData = chunk => {
-      this.total += chunk.length;
       this.buffered = this.buffered.length ? Buffer.concat([this.buffered, chunk]) : Buffer.from(chunk);
-      if (this.total > this.maxBytes + 65_536) return this.#fail(new Error('Too much data before the handshake finished.'));
+      if (this.buffered.length > this.maxBytes + 65_536) return this.#fail(new Error('Too much data before the handshake finished.'), true);
       this.#settle();
     };
-    this.onEnd = () => this.#fail(new Error('The stream ended during the handshake.'));
+    this.onEnd = () => {
+      this.ended = true;
+      if (this.waiter) this.#fail(new Error('The stream ended during the handshake.'));
+    };
     this.onClose = () => this.#fail(new Error('The stream closed during the handshake.'));
     this.onError = err => this.#fail(err instanceof Error ? err : new Error('Stream error.'));
     stream.on('data', this.onData);
@@ -33,11 +40,15 @@ export class ByteReader {
   read(n) {
     if (!Number.isInteger(n) || n < 0 || n > this.maxBytes) return Promise.reject(new Error('Handshake field too large.'));
     if (this.failed) return Promise.reject(this.failed);
+    if (this.released) return Promise.reject(new Error('The reader was released.'));
     if (this.waiter) return Promise.reject(new Error('Concurrent reads are not supported.'));
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => this.#fail(new Error('Handshake timed out.')), this.timeoutMs);
-      this.waiter = { n, resolve, reject, timer };
+      this.waiter = { n, resolve, reject };
       this.#settle();
+      if (this.waiter) {
+        if (this.ended) return this.#fail(new Error('The stream ended during the handshake.'));
+        this.stream.resume();
+      }
     });
   }
 
@@ -52,39 +63,48 @@ export class ByteReader {
     return msg;
   }
 
-  /** Stop reading. The stream is paused; returns the bytes read past the last request (to forward first). */
+  /**
+   * Stop reading and hand the stream over, paused. Returns { rest, ended }: the bytes read past the last request (to
+   * forward first) and whether the other side already ended its writes.
+   */
   release() {
+    this.released = true;
+    clearTimeout(this.timer);
     this.stream.pause();
     this.#detach();
     const rest = this.buffered;
     this.buffered = Buffer.alloc(0);
-    return rest;
+    return { rest, ended: this.ended };
   }
 
   #settle() {
     const w = this.waiter;
-    if (!w || this.buffered.length < w.n) return;
-    this.waiter = null;
-    clearTimeout(w.timer);
-    const out = this.buffered.subarray(0, w.n);
-    this.buffered = this.buffered.subarray(w.n);
-    w.resolve(Buffer.from(out));
+    if (w && this.buffered.length >= w.n) {
+      this.waiter = null;
+      const out = this.buffered.subarray(0, w.n);
+      this.buffered = this.buffered.subarray(w.n);
+      w.resolve(Buffer.from(out));
+    }
+    // Nobody is waiting: stop the flow so later bytes wait in the stream rather than pile up here.
+    if (!this.waiter) this.stream.pause();
   }
 
-  #fail(err) {
-    if (this.failed) return;
+  #fail(err, destroy = false) {
+    if (this.failed || this.released) return;
     this.failed = err;
+    clearTimeout(this.timer);
     this.#detach();
     const w = this.waiter;
     this.waiter = null;
-    if (w) { clearTimeout(w.timer); w.reject(err); }
+    if (w) w.reject(err);
+    if (destroy) this.stream.destroy();
   }
 
   #detach() {
     this.stream.removeListener('data', this.onData);
     this.stream.removeListener('end', this.onEnd);
     this.stream.removeListener('close', this.onClose);
-    // Keep an error listener so a late error can never crash the process; pipe() installs its own.
+    // Keep an error listener so a late error can never crash the process; pipeBoth installs its own.
     this.stream.removeListener('error', this.onError);
     this.stream.on('error', noop);
   }
@@ -103,33 +123,57 @@ export function encodeFrame(msg, maxBytes = 4096) {
 
 /**
  * Pipe two duplex streams both ways with backpressure and half-close, counting bytes. `restA` / `restB` are bytes
- * already read from a / b that must go to the other side first. Calls onDone({ aToB, bToA }) once, when both are
- * closed. Either side closing or failing tears down the other.
+ * already read from a / b that must go to the other side first; `endedA` / `endedB` say a side already ended its
+ * writes during a handshake. A side that closes cleanly (it ended, and everything we wrote to it was flushed) lets the
+ * other side finish sending what is still in flight; a side that fails or is reset tears both down at once. Calls
+ * onDone({ aToB, bToA }) once, when both are closed, or when no byte moved either way for `idleMs` (0 = no limit).
  */
-export function pipeBoth(a, b, { restA, restB, onBytes, onDone } = {}) {
+export function pipeBoth(a, b, { restA, restB, endedA = false, endedB = false, onBytes, onDone, idleMs = 0, lingerMs = 30_000 } = {}) {
   const counts = { aToB: 0, bToA: 0 };
   let done = false;
+  let idle = null;
+  let linger = null;
   const finish = () => {
     if (done) return;
     done = true;
+    if (idle) clearTimeout(idle);
+    if (linger) clearTimeout(linger);
     a.destroy();
     b.destroy();
     onDone?.(counts);
   };
-  const one = (from, to, key, rest) => {
+  if (idleMs > 0) {
+    idle = setTimeout(finish, idleMs);
+    idle.unref?.();
+  }
+  const touch = () => idle?.refresh();
+  const state = new Map([[a, { readEnded: endedA, writeFinished: false, closed: false }], [b, { readEnded: endedB, writeFinished: false, closed: false }]]);
+  const one = (from, to, key, rest, ended) => {
+    const st = state.get(from);
     if (rest?.length) { counts[key] += rest.length; onBytes?.(key, rest.length); to.write(rest); }
     from.on('data', chunk => {
       counts[key] += chunk.length;
       onBytes?.(key, chunk.length);
+      touch();
       if (!to.write(chunk)) from.pause();
     });
     to.on('drain', () => from.resume());
-    from.on('end', () => to.end());
+    from.on('end', () => { st.readEnded = true; to.end(); });
+    from.on('finish', () => { st.writeFinished = true; });
     from.on('error', finish);
-    from.on('close', finish);
+    from.on('close', () => {
+      st.closed = true;
+      const other = state.get(to);
+      if (other.closed) return finish();
+      if (!(st.readEnded && st.writeFinished)) return finish(); // reset or destroyed mid-stream
+      linger = setTimeout(finish, lingerMs);                     // clean: let the other side flush and close
+      linger.unref?.();
+    });
+    if (ended) to.end();
     from.resume();
   };
-  one(a, b, 'aToB', restA);
-  one(b, a, 'bToA', restB);
+  if (a.destroyed || b.destroyed) { finish(); return { counts, close: finish }; }
+  one(a, b, 'aToB', restA, endedA);
+  one(b, a, 'bToA', restB, endedB);
   return { counts, close: finish };
 }

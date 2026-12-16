@@ -1,5 +1,5 @@
-// Client: talks to one exit with this device's key. Subscribes a plan lock, then serves a local SOCKS5 proxy whose
-// connections each travel as their own end-to-end encrypted HyperDHT connection to the exit.
+// Client: talks to one exit with one device key. Activates or joins plan tranches, then serves a local SOCKS5 proxy
+// whose connections each travel as their own end-to-end encrypted HyperDHT connection to the exit.
 import net from 'node:net';
 import { ByteReader, encodeFrame, pipeBoth } from './io.mjs';
 import { socksHandshake, reply, repFor, REP } from './socks.mjs';
@@ -7,9 +7,10 @@ import { socksHandshake, reply, repFor, REP } from './socks.mjs';
 const LOOPBACK = new Set(['127.0.0.1', '::1', 'localhost']);
 
 export const CLIENT_DEFAULTS = Object.freeze({
-  subscribeTimeoutMs: 240_000, // the exit may wait up to ~3 min for its on-chain claim to confirm
+  subscribeTimeoutMs: 270_000, // the exit may wait up to ~2.5 min for its on-chain claim to confirm, plus chain reads
   connectTimeoutMs: 30_000,    // DHT connect + exit's outbound connect
   socksHandshakeMs: 15_000,
+  idleTimeoutMs: 10 * 60_000,
 });
 
 export class Client {
@@ -21,9 +22,10 @@ export class Client {
     this.exitKey = Buffer.isBuffer(exitKey) ? exitKey : Buffer.from(exitKey, 'hex');
     if (this.exitKey.length !== 32) throw new Error('exitKey must be a 32-byte public key.');
     this.opts = { ...CLIENT_DEFAULTS, ...options };
-    this.subscription = null; // { lockId } to re-join after an exit restart
+    this.subscription = null; // { lockId, devices, salt } to re-join after an exit restart
     this.servers = new Set();
     this.locals = new Set();
+    this.onRejoin = null;     // optional async () => subscription to try when the exit forgot this device
   }
 
   get deviceKey() { return Buffer.from(this.keyPair.publicKey).toString('hex'); }
@@ -43,18 +45,18 @@ export class Client {
     }
   }
 
-  /** The exit's public terms: { ok, operator, prices, fee: { bps, recipient }, epochSeconds }. */
+  /** The exit's public terms and signed quotes: { ok, operator, prices, fee, epochSeconds, epoch, quotes }. */
   async info() {
     const { socket, reply: res } = await this.#request({ op: 'info' }, this.opts.connectTimeoutMs);
     socket.destroy();
     return res;
   }
 
-  /** Activate a plan lock (pass its secret) or join an already active one (no secret). */
-  async subscribe({ lockId, secret }) {
-    const { socket, reply: res } = await this.#request({ op: 'subscribe', lockId, ...(secret && { secret }) }, this.opts.subscribeTimeoutMs);
+  /** Activate a plan tranche (pass its secret) or join an active one (no secret). `devices` + `salt` prove membership. */
+  async subscribe({ lockId, secret, devices, salt }) {
+    const { socket, reply: res } = await this.#request({ op: 'subscribe', lockId, ...(secret && { secret }), devices, salt }, this.opts.subscribeTimeoutMs);
     socket.destroy();
-    if (res.ok === true) this.subscription = { lockId };
+    if (res?.ok === true) this.subscription = { lockId, devices, salt };
     return res;
   }
 
@@ -66,19 +68,23 @@ export class Client {
     const { socket, reader, reply: res } = await this.#request({ op: 'connect', host, port }, this.opts.connectTimeoutMs);
     if (res.ok === true) return { socket, reader };
     socket.destroy();
-    if (res.code === 'not_subscribed' && this.subscription && !retried) {
-      const again = await this.subscribe(this.subscription).catch(() => null);
+    if (res.code === 'not_subscribed' && !retried) {
+      const sub = (await this.onRejoin?.().catch(() => null)) ?? this.subscription;
+      const again = sub ? await this.subscribe(sub).catch(() => null) : null;
       if (again?.ok) return this.open(host, port, { retried: true });
     }
-    const err = new Error(res.error || 'The exit refused the connection.');
-    err.code = res.code || 'failure';
+    const err = new Error(typeof res.error === 'string' ? res.error.slice(0, 200) : 'The exit refused the connection.');
+    err.code = typeof res.code === 'string' ? res.code : 'failure';
     throw err;
   }
 
-  /** Serve SOCKS5 on a loopback address only. Resolves the net.Server once listening. */
-  async listenSocks({ host = '127.0.0.1', port = 1080 } = {}) {
+  /**
+   * Serve SOCKS5 on a loopback address only. `auth` = { user, pass } requires those credentials. Resolves the
+   * net.Server once listening.
+   */
+  async listenSocks({ host = '127.0.0.1', port = 1080, auth = null } = {}) {
     if (!LOOPBACK.has(host)) throw new Error('The SOCKS proxy only listens on this machine (127.0.0.1 or ::1).');
-    const server = net.createServer({ allowHalfOpen: true }, local => this.#onSocks(local));
+    const server = net.createServer({ allowHalfOpen: true }, local => this.#onSocks(local, auth));
     server.on('error', () => {});
     await new Promise((resolve, reject) => {
       server.once('error', reject);
@@ -88,14 +94,14 @@ export class Client {
     return server;
   }
 
-  async #onSocks(local) {
+  async #onSocks(local, auth) {
     local.on('error', () => {});
     this.locals.add(local);
     local.once('close', () => this.locals.delete(local));
     const reader = new ByteReader(local, { maxBytes: 512, timeoutMs: this.opts.socksHandshakeMs });
     let target;
     try {
-      target = await socksHandshake(local, reader);
+      target = await socksHandshake(local, reader, { auth });
     } catch {
       // A refusal reply was already queued with end(): let it flush. Anything else (bad bytes, timeout): drop now.
       if (local.writableEnded) local.setTimeout(5000, () => local.destroy());
@@ -111,9 +117,9 @@ export class Client {
     }
     if (local.destroyed) { tunnel.socket.destroy(); return; }
     local.write(reply(REP.ok));
-    const restLocal = reader.release();
-    const restRemote = tunnel.reader.release();
-    pipeBoth(local, tunnel.socket, { restA: restLocal, restB: restRemote });
+    const a = reader.release();
+    const b = tunnel.reader.release();
+    pipeBoth(local, tunnel.socket, { restA: a.rest, endedA: a.ended, restB: b.rest, endedB: b.ended, idleMs: this.opts.idleTimeoutMs });
   }
 
   async close() {

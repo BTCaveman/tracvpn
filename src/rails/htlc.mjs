@@ -8,6 +8,7 @@ import { normalizeDecodedPayloadForJson } from 'trac-msb/src/utils/normalizers.j
 import { setTimeout as delay } from 'node:timers/promises';
 import { normalizeRpcUrl, rpcFetch, rpcErrorReason } from '../rpc.mjs';
 import { parseUnits } from '../units.mjs';
+import { isAddress } from '../fee.mjs';
 
 export const NETWORKS = Object.freeze({ testnet: ENV.TESTNET1, mainnet: ENV.MAINNET });
 
@@ -96,10 +97,14 @@ export class HtlcRail {
    * Lock funds. Amounts are base-unit BigInts. `onPrepared(lockId)` runs after signing and before broadcasting, so
    * the caller can persist the lock ID (and its secret) first: a crash after broadcast can never lose the escrow.
    */
-  async lock({ amount, fee = 0n, feeRecipient = null, claimAddress, hashLock, refundEpoch, metadata }, { onPrepared } = {}) {
+  async lock({ amount, fee = 0n, feeRecipient = null, claimAddress, hashLock, refundEpoch, metadata }, { onPrepared, onBroadcast } = {}) {
     if (typeof amount !== 'bigint' || amount <= 0n) throw new Error('amount must be a positive BigInt of base units.');
     if (typeof fee !== 'bigint' || fee < 0n) throw new Error('fee must be a non-negative BigInt of base units.');
     if (fee > 0n && !feeRecipient) throw new Error('A fee needs a fee recipient.');
+    const prefix = this.config.addressPrefix;
+    if (!isAddress(claimAddress, prefix)) throw new Error('The claim address is not a valid address on this network.');
+    if (feeRecipient && !isAddress(feeRecipient, prefix)) throw new Error('The fee recipient is not a valid address on this network.');
+    if (!/^[0-9a-f]{64}$/.test(String(hashLock))) throw new Error('hashLock must be 32 bytes of hex.');
     const lock = {
       amount: bigIntTo16ByteBuffer(amount), feeAmount: bigIntTo16ByteBuffer(fee),
       ...(fee > 0n && { feeRecipient }),
@@ -112,6 +117,7 @@ export class HtlcRail {
     const lockId = payload.hlo.tx;
     await onPrepared?.(lockId);
     await this.#submit('/v1/htlc', payload);
+    await onBroadcast?.(lockId);
     await this.#waitFor(lockId, escrow => escrow?.status === 'PENDING', 'the escrow lock');
     return { lockId };
   }

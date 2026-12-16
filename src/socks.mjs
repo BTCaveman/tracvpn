@@ -1,6 +1,8 @@
-// Minimal SOCKS5 (RFC 1928) server side: no authentication, CONNECT only, IPv4 / domain / IPv6 addresses.
+// Minimal SOCKS5 (RFC 1928) server side: CONNECT only, IPv4 / domain / IPv6 addresses. No authentication, or
+// username/password (RFC 1929) when `auth` is given, so other local users and programs cannot ride on the plan.
 // Domain names are passed to the exit unresolved, so DNS happens at the exit (no local DNS leak).
 import net from 'node:net';
+import { timingSafeEqual, createHash } from 'node:crypto';
 
 export const REP = Object.freeze({
   ok: 0x00, failure: 0x01, notAllowed: 0x02, netUnreachable: 0x03, hostUnreachable: 0x04, refused: 0x05,
@@ -25,12 +27,24 @@ export const reply = rep => Buffer.from([0x05, rep, 0x00, 0x01, 0, 0, 0, 0, 0, 0
  * Run the SOCKS5 greeting and request on `reader` (a ByteReader over the client socket).
  * Resolves { host, port } for a CONNECT; otherwise writes the proper refusal and rejects.
  */
-export async function socksHandshake(socket, reader) {
+export async function socksHandshake(socket, reader, { auth = null } = {}) {
   const [ver, nmethods] = await reader.read(2);
   if (ver !== 0x05) throw new Error('Not SOCKS5.');
   const methods = await reader.read(nmethods);
-  if (!methods.includes(0x00)) { socket.end(Buffer.from([0x05, 0xff])); throw new Error('No acceptable auth method.'); }
-  socket.write(Buffer.from([0x05, 0x00]));
+  if (auth) {
+    if (!methods.includes(0x02)) { socket.end(Buffer.from([0x05, 0xff])); throw new Error('No acceptable auth method.'); }
+    socket.write(Buffer.from([0x05, 0x02]));
+    const [av, ulen] = await reader.read(2);
+    if (av !== 0x01 || ulen === 0) { socket.end(Buffer.from([0x01, 0x01])); throw new Error('Bad auth request.'); }
+    const user = await reader.read(ulen);
+    const [plen] = await reader.read(1);
+    const pass = await reader.read(plen);
+    if (!(same(user, auth.user) & same(pass, auth.pass))) { socket.end(Buffer.from([0x01, 0x01])); throw new Error('Wrong proxy username or password.'); }
+    socket.write(Buffer.from([0x01, 0x00]));
+  } else {
+    if (!methods.includes(0x00)) { socket.end(Buffer.from([0x05, 0xff])); throw new Error('No acceptable auth method.'); }
+    socket.write(Buffer.from([0x05, 0x00]));
+  }
 
   const [v, cmd, , atyp] = await reader.read(4);
   if (v !== 0x05) throw new Error('Not SOCKS5.');
@@ -50,4 +64,11 @@ export async function socksHandshake(socket, reader) {
   if (cmd !== 0x01) { socket.end(reply(REP.cmdUnsupported)); throw new Error('Only CONNECT is supported.'); }
   if (atyp === 0x04 && !net.isIPv6(host)) { socket.end(reply(REP.failure)); throw new Error('Bad IPv6 address.'); }
   return { host, port };
+}
+
+// Constant-time comparison of a received field with the expected string (hash both to equal lengths first).
+function same(got, want) {
+  const a = createHash('sha256').update(got).digest();
+  const b = createHash('sha256').update(Buffer.from(String(want))).digest();
+  return timingSafeEqual(a, b) ? 1 : 0;
 }
