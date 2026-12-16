@@ -163,6 +163,7 @@ async function homePage(page) {
     stat('Balance', s.balance != null ? fmt.num(s.balance) : '—', { unit: s.balance != null ? 'TNK' : null,
       sub: s.balance != null ? (usdOf(s.balance) ?? (s.balanceVia ? `via the ${s.balanceVia}` : '')) : 'Needs a chain connection' }),
     stat('Plans in use', String(live.length), { sub: plans.length ? `${plans.length} in all` : 'Free exits need none' }),
+    stat('Exits online', s.exitsOnline == null ? '…' : String(s.exitsOnline), { sub: s.exitsOnline == null ? 'Counting listed exits' : 'Listed in the directory' }),
     stat('Agents spent today', spend ? fmt.num(spend.spent24hTnk) : '—', { unit: spend ? 'TNK' : null,
       sub: spend?.dailyTnk != null ? `limit ${spend.dailyTnk} TNK a day` : 'No daily limit' })));
 

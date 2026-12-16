@@ -2,7 +2,7 @@
   "spec": 1,
   "id": "tracvpn",
   "name": "TracVPN",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "Peer-to-peer VPN on Trac: buy day or monthly plans from exit operators with TNK hash-lock escrow, browse via a local SOCKS5 proxy.",
   "toolPrefix": "vpn",
   "license": "MIT",
@@ -10,7 +10,7 @@
   "source": {
     "type": "github",
     "repo": "BTCaveman/tracvpn",
-    "tag": "v0.6.0",
+    "tag": "v0.6.1",
     "sha256": "TO_BE_FILLED_BY_REGISTRY_BUILD"
   },
   "runtime": {
@@ -211,6 +211,17 @@
         "tool": "vpn_panel",
         "args": {
           "name": "you"
+        },
+        "path": "panel"
+      }
+    },
+    {
+      "type": "number",
+      "title": "Exits online",
+      "source": {
+        "tool": "vpn_panel",
+        "args": {
+          "name": "exits"
         },
         "path": "panel"
       }

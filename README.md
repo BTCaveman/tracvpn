@@ -273,7 +273,8 @@ session from the sign-in link, which is never a cookie. `tracvpn config dashboar
 TracVPN is packaged for AgentHub (`agenthub.json`). AgentHub runs `tracvpn start` as a background service, and agents
 use the `vpn_*` MCP tools described in [SKILL.md](SKILL.md). Money tools (`vpn_buy`, `vpn_renew`, `vpn_refund`, `vpn_tip`)
 need the exact amount the user approved, and every purchase stays within `limits.maxPlanTnk`, which only the user can
-raise. The exit is the optional `exit` feature, off by default.
+raise. The exit is the optional `exit` feature, off by default. The TracVPN page shows **Exits online**: the exits listed in the
+directory now (looked up every 10 minutes; TracVPN announces nothing to count it, so users' IP addresses stay private).
 
 ## Your data
 

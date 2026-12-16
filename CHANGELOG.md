@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.1
+
+- **Exits online:** AgentHub's TracVPN page shows how many exits are listed in the directory right now, and so does
+  the dashboard's Connection page. TracVPN only looks the number up, every 10 minutes; it announces nothing, so it
+  never shows your computer to anyone. People who use TracVPN without running a listed exit are not counted, so
+  their IP addresses stay private.
+
 ## 0.6.0
 
 - **Dashboard:** a page for you on 127.0.0.1 (AgentHub's Dashboard tab, or `tracvpn open`): connection status with

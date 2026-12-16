@@ -86,3 +86,25 @@ test('the dashboard page serves files without data and needs the one-time link f
   assert.equal((await call('shutdown')).status, 404, 'only the listed calls');
   assert.equal((await call('agentMoney')).status, 404);
 });
+
+test('the AgentHub panel counts listed exits without announcing this computer', async t => {
+  const { VpnDaemon } = await import('../src/daemon.mjs');
+  let lookups = 0;
+  const app = {
+    config: () => ({ network: 'testnet', exit: {} }),
+    status: async () => ({ network: 'testnet', real: false, rpc: { ok: false } }),
+    countListedExits: async () => { lookups++; return 3; },
+  };
+  const d = new VpnDaemon({ app });
+  assert.equal((await d.status()).exitsOnline, null, 'unknown before the first lookup');
+  assert.match((await d.panel({ name: 'exits' })).panel.caption, /Counting/);
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  await d.start();
+  t.after(() => d.stop());
+  t.mock.timers.tick(5_000);
+  await new Promise(r => setImmediate(r));
+  assert.equal(lookups, 1);
+  const p = await d.panel({ name: 'exits' });
+  assert.deepEqual(p.panel, { value: 3, caption: 'Listed exits on testnet' });
+  assert.equal((await d.status()).exitsOnline, 3);
+});

@@ -8,6 +8,7 @@ import { clean } from './text.mjs';
 import { exitIp } from './ipcheck.mjs';
 
 const RENEW_ALERT_EPOCHS = 60; // ~3 h before a plan ends
+const EXITS_COUNT_MS = 10 * 60_000; // listed exits re-announce every 10 minutes
 
 export class VpnDaemon {
   constructor({ app = new App(), features = [], appApi = null, log = () => {} } = {}) {
@@ -21,6 +22,7 @@ export class VpnDaemon {
     this.exitError = null;
     this.timer = null;
     this.alerted = new Set();
+    this.exitsOnline = null; // { count, network, at }: listed exits found by the last lookup
   }
 
   async start() {
@@ -30,11 +32,21 @@ export class VpnDaemon {
     }
     this.timer = setInterval(() => this.#watch().catch(() => {}), 5 * 60_000);
     this.timer.unref?.();
+    setTimeout(() => this.#countExits(), 5_000).unref?.();
+    this.countTimer = setInterval(() => this.#countExits(), EXITS_COUNT_MS);
+    this.countTimer.unref?.();
     return this;
+  }
+
+  /** Count listed exits in the background, for the AgentHub panel and the dashboard. A failed lookup keeps the last count. */
+  async #countExits() {
+    const network = this.app.config().network;
+    try { this.exitsOnline = { count: await this.app.countListedExits(), network, at: Date.now() }; } catch {}
   }
 
   async stop() {
     if (this.timer) clearInterval(this.timer);
+    if (this.countTimer) clearInterval(this.countTimer);
     await this.disconnect().catch(() => {});
     if (this.exit) { await this.exit.exit.close().catch(() => {}); await this.exit.dht.destroy({ force: true }).catch(() => {}); }
     this.exit = null;
@@ -46,6 +58,9 @@ export class VpnDaemon {
     const s = await this.app.status();
     return {
       running: true, ...s,
+      // Listed exits online on this network (null until the first lookup finishes, about 15 seconds after start).
+      exitsOnline: this.exitsOnline?.network === s.network ? this.exitsOnline.count : null,
+      exitsOnlineAt: this.exitsOnline?.network === s.network ? new Date(this.exitsOnline.at).toISOString() : null,
       proxy: !this.session ? { listening: false }
         : this.session.free ? { listening: true, host: '127.0.0.1', port: this.session.port, free: true, exitKey: this.session.exitKey, until: this.session.session.until ? new Date(this.session.session.until).toISOString() : null }
         : { listening: true, host: '127.0.0.1', port: this.session.port, planId: this.session.planId, cutoffEpoch: this.session.session.cutoff?.toString() ?? null },
@@ -96,7 +111,11 @@ export class VpnDaemon {
       const { plans } = await this.app.plans();
       return { panel: plans.map(p => ({ plan: p.label, state: p.state, left: p.left ?? '—', ends: p.endsAt ?? '—', exit: p.exitKey.slice(0, 16) + '…', id: p.planId })) };
     }
-    throw new AppError('bad_request', 'Panels: you, plans.');
+    if (name === 'exits') {
+      const s = await this.status();
+      return { panel: { value: s.exitsOnline ?? 0, caption: s.exitsOnline === null ? 'Counting listed exits…' : `Listed exits on ${s.network}` } };
+    }
+    throw new AppError('bad_request', 'Panels: you, plans, exits.');
   }
 
   // ---- write ----

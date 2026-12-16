@@ -690,6 +690,15 @@ export class App {
    * The public directory: exits on this network that chose to be listed, each with the terms it gives itself (the
    * same checks as exitInfo). Exits that do not answer are left out. Labels are the operators' own text.
    */
+  /**
+   * How many exits are listed in the directory now (announced in the last ~20 minutes). Only a lookup: it announces
+   * nothing, so it never shows this computer to anyone. Users who don't run a listed exit are not counted, by design.
+   */
+  async countListedExits({ max = 500, timeoutMs = 10_000 } = {}) {
+    const prefix = tracConfig(this.config().network).addressPrefix;
+    return (await this.withDht(dht => lookupExits(dht, directoryTopic(prefix), { max, timeoutMs }))).length;
+  }
+
   async directory({ max = 30, timeoutMs = 10_000 } = {}) {
     const c = this.config();
     const prefix = tracConfig(c.network).addressPrefix;
