@@ -150,9 +150,9 @@ test('tracvpn CLI end to end: setup, exit, quote, guards, pay, plans, connect, r
   const info = JSON.parse(r.stdout);
   assert.equal(info.operator, op.address);
   assert.deepEqual(info.prices, { day: '1.5', month: '20' });
-  assert.equal(info.fee.recipient, FEE_TO);
+  assert.equal(info.fee.recipient, null); assert.equal(info.fee.bps, 0);
   r = await run(cl.home, ['info', exitKey]);
-  assert.match(r.stdout, /Monthly\s+30 d\s+price 20 TNK\s+all-in ≈ 21\.12 TNK \(4 locks\)/);
+  assert.match(r.stdout, /Monthly\s+30 d\s+price 20 TNK\s+all-in ≈ 20\.12 TNK \(4 locks\)/);
 
   // Usage errors: all at once, exit code 2 (M15, L15); --max-price was replaced (M6).
   r = await run(cl.home, ['buy', exitKey, '--max-price', '2']);
@@ -165,13 +165,13 @@ test('tracvpn CLI end to end: setup, exit, quote, guards, pay, plans, connect, r
   // A quote, no payment: the all-in total, the terms, nothing moved.
   r = await run(cl.home, ['buy', exitKey, '--plan', 'day']);
   assert.equal(r.code, 0, r.stderr);
-  assert.match(r.stdout, /Total now\s+1\.605 TNK/);
+  assert.match(r.stdout, /Total now\s+1\.53 TNK/);
   assert.match(r.stdout, /starts when you pay[\s\S]*not refundable[\s\S]*never returned/);
-  assert.match(r.stdout, /Nothing paid\. To pay: tracvpn buy [0-9a-f]{64} --plan day --max-total 1\.605 --yes/);
+  assert.match(r.stdout, /Nothing paid\. To pay: tracvpn buy [0-9a-f]{64} --plan day --max-total 1\.53 --yes/);
   assert.equal(msb.bal(cl.address), units('50'));
-  r = await run(cl.home, ['buy', exitKey, '--plan', 'day', '--max-total', '1.6', '--yes']);
+  r = await run(cl.home, ['buy', exitKey, '--plan', 'day', '--max-total', '1.5', '--yes']);
   assert.equal(r.code, 1);
-  assert.match(r.stderr, /above your --max-total 1\.6[\s\S]*Nothing was paid/);
+  assert.match(r.stderr, /above your --max-total 1\.5[\s\S]*Nothing was paid/);
   // The owner's per-plan limit applies to every purchase (M6/H7).
   assert.equal((await run(cl.home, ['config', 'limits.maxPlanTnk', '1'])).code, 0);
   r = await run(cl.home, ['buy', exitKey, '--plan', 'day', '--max-total', '5', '--yes']);
@@ -185,9 +185,9 @@ test('tracvpn CLI end to end: setup, exit, quote, guards, pay, plans, connect, r
   assert.match(r.stderr, /Signing the payment[\s\S]*Sent to the network[\s\S]*Confirmed on chain[\s\S]*activate/);
   assert.match(r.stdout, /Paid\. Plan ID: [0-9a-f]{64}[\s\S]*Active until ≈/);
   const dayPlan = /Plan ID: ([0-9a-f]{64})/.exec(r.stdout)[1];
-  assert.equal(msb.bal(cl.address), units('50') - units('1.605'));
+  assert.equal(msb.bal(cl.address), units('50') - units('1.53'));
   assert.equal(msb.bal(op.address), units('1.5'));
-  assert.equal(msb.bal(FEE_TO), units('0.075'));
+  assert.equal(msb.bal(FEE_TO), 0n);
 
   // The plan store is owner-only and never holds a secret in plain text.
   const planFile = join(cl.home, 'plans.json');
@@ -196,12 +196,12 @@ test('tracvpn CLI end to end: setup, exit, quote, guards, pay, plans, connect, r
   assert.ok(secret && !readFileSync(planFile, 'utf8').includes(secret));
 
   // A month: four locks, only part 1 released now (H4).
-  r = await run(cl.home, ['buy', exitKey, '--plan', 'month', '--max-total', '21.12', '--yes', '--json']);
+  r = await run(cl.home, ['buy', exitKey, '--plan', 'month', '--max-total', '20.12', '--yes', '--json']);
   assert.equal(r.code, 0, r.stderr);
   const month = JSON.parse(r.stdout);
   assert.equal(month.activated, true);
   assert.equal(month.complete, true);
-  assert.equal(msb.bal(cl.address), units('50') - units('1.605') - units('21.12'));
+  assert.equal(msb.bal(cl.address), units('50') - units('1.53') - units('20.12'));
   assert.equal(msb.bal(op.address), units('1.5') + units('5'));
 
   r = await run(cl.home, ['plans', '--json']);

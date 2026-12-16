@@ -68,9 +68,14 @@ export const DEFAULT_CONFIG = Object.freeze({
   dhtBootstrap: null,               // null = the public HyperDHT bootstrap; a list only for private test networks
   exit: { enabled: false, prices: {}, payoutAddress: null, ipv6: false, lanClients: false, quoteKeys: [], dailyGbCap: null,
     // Free access, no payment and no chain: off, invite (only the device keys in invites) or open (anyone with the key).
-    free: 'off', invites: [], freeDailyGbCap: 1, freeMaxDevices: 50 },
+    free: 'off', invites: [], freeDailyGbCap: 1, freeMaxDevices: 50,
+    // Public directory (opt-in): announce this exit so clients can find it with "tracvpn directory".
+    listed: false, label: null },
   limits: { maxPlanTnk: '50', mainnetMaxPlanTnk: '0' }, // all-in cap per plan purchase; only the owner raises it
   saved: {},                        // exits you named: { name: exitKey }
+  // Tips: a plain TNK transfer to an exit's operator or to TracVPN. rpcUrl null = Trac's public RPC on mainnet
+  // (it relays transfers; no HTLC needed), rpcUrl on testnet. maxTnk null = 5 on mainnet, 10 on testnet, per tip.
+  tips: { rpcUrl: null, maxTnk: null },
 });
 
 const bool = name => v => { if (v !== 'true' && v !== 'false') throw new Error(`${name} must be true or false.`); return v === 'true'; };
@@ -104,6 +109,13 @@ export const SETTERS = {
     return v;
   },
   'exit.ipv6': bool('exit.ipv6'),
+  'exit.listed': bool('exit.listed'),
+  'exit.label': v => {
+    if (v === 'off') return null;
+    const s = String(v).trim();
+    if (!s || s.length > 40 || /[\u0000-\u001f\u007f]/.test(s)) throw new Error('exit.label is a short name for the directory, up to 40 characters (or "off").');
+    return s;
+  },
   // Clients on the exit's own network can only connect if the exit tells them its LAN addresses (off: they stay private).
   'exit.lanClients': bool('exit.lanClients'),
   'exit.quoteKeys': v => {
@@ -133,6 +145,12 @@ export const SETTERS = {
     if (!/^\d{1,5}$/.test(String(v)) || Number(v) < 1) throw new Error('exit.freeMaxDevices is a whole number, at least 1.');
     return Number(v);
   },
+  'tips.rpcUrl': v => (v === 'default' ? null : rpc(false)(v)),
+  'tips.maxTnk': v => {
+    if (v === 'default') return null;
+    if (!/^\d{1,9}(\.\d{1,18})?$/.test(String(v))) throw new Error('tips.maxTnk is a TNK amount like 5, or "default".');
+    return String(v);
+  },
   'limits.maxPlanTnk': tnkCap,
   'limits.mainnetMaxPlanTnk': tnkCap,
 };
@@ -150,6 +168,7 @@ export function loadConfig(home = dataDir()) {
     ...DEFAULT_CONFIG, ...c,
     exit: { ...DEFAULT_CONFIG.exit, ...(c.exit ?? {}), prices: { ...(c.exit?.prices ?? {}) } },
     limits: { ...DEFAULT_CONFIG.limits, ...(c.limits ?? {}) },
+    tips: { ...DEFAULT_CONFIG.tips, ...(c.tips ?? {}) },
     saved: { ...(c.saved ?? {}) },
   };
 }
@@ -157,12 +176,17 @@ export function loadConfig(home = dataDir()) {
 /**
  * Change one setting. Switching to mainnet (real TNK) needs { confirmMainnet: true }. Returns { config, key, value }.
  */
-export function setConfig(key, value, home = dataDir(), { confirmMainnet = false } = {}) {
+export const OPEN_EXIT_WARNING = 'Open free access lets ANYONE with your exit key send traffic from your internet connection, and abuse by strangers can be traced to your IP address. Prefer invite (only the device keys you add to exit.invites).';
+
+export function setConfig(key, value, home = dataDir(), { confirmMainnet = false, confirmOpen = false } = {}) {
   if (!Object.hasOwn(SETTERS, key)) throw new Error(`Unknown setting "${key}". Settings: ${Object.keys(SETTERS).join(', ')}.`);
   const parsed = SETTERS[key](value);
   const c = loadConfig(home);
   if (key === 'network' && parsed === 'mainnet' && c.network !== 'mainnet' && !confirmMainnet) {
     throw new Error('Mainnet uses real TNK. To switch, run: tracvpn config network mainnet --confirm-mainnet');
+  }
+  if (key === 'exit.free' && parsed === 'open' && c.exit.free !== 'open' && !confirmOpen) {
+    throw new Error(`${OPEN_EXIT_WARNING} To open it anyway, run: tracvpn config exit.free open --confirm-open`);
   }
   const [head, mid, tail] = key.split('.');
   if (key.startsWith('exit.prices.')) {

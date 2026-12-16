@@ -18,7 +18,7 @@
 
 import { createHash, randomBytes } from 'node:crypto';
 import { PLANS, planById, trancheWindow, trancheShare, claimEpochsFor, MAX_DEVICES, MIN_CLAIM_MARGIN_EPOCHS, MAX_START_SKEW_EPOCHS } from './plans.mjs';
-import { feeUnits, feeRecipientFor, FEE_RECIPIENTS, FEE_BPS, prefixOf } from './fee.mjs';
+import { feeUnits, feeRecipientFor, FEE_RECIPIENTS, FEE_BPS, LEGACY_FEE_BPS, prefixOf } from './fee.mjs';
 import { parseUnits } from './units.mjs';
 import { verifyQuote } from './quote.mjs';
 
@@ -98,8 +98,10 @@ export function acceptQuote(q, { plan, client, recipients = FEE_RECIPIENTS }) {
   if (q.plan !== plan || !UNITS.test(String(q.price)) || !EPOCH.test(String(q.exp)) || !SIG.test(String(q.sig ?? ''))) throw new Error('The exit sent a malformed quote.');
   if (q.n !== pl.tranches || q.p * q.n !== pl.epochs) throw new Error(`The exit's ${plan} plan is not the standard length.`);
   const fr = feeRecipientFor(client, recipients);
-  const wantBps = fr ? Number(FEE_BPS) : 0;
-  if (q.bps !== wantBps || (q.fr ?? null) !== fr) throw new Error('The exit does not charge the standard platform fee to the published recipient. TracVPN does not buy from it.');
+  // Accepted: no fee (0.4+ exits), or the published fee to the published recipient (this release's, or 0.3's 5%).
+  const noFee = q.bps === 0 && (q.fr ?? null) === null;
+  const published = fr !== null && q.fr === fr && [Number(FEE_BPS), Number(LEGACY_FEE_BPS)].includes(q.bps) && q.bps > 0;
+  if (!noFee && !published) throw new Error('The exit does not charge the standard platform fee to the published recipient. TracVPN does not buy from it.');
   if (prefixOf(q.ca) !== prefixOf(client)) throw new Error('The exit is on another Trac network.');
   if (q.net !== prefixOf(client)) throw new Error('The exit quoted for another Trac network.');
   return { ...q, priceUnits: BigInt(q.price) };

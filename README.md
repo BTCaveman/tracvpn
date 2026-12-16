@@ -63,9 +63,11 @@ the total is at most that.
 | Day pass | 480 epochs (≈ 24 h) | one lock | 1 × 0.03 TNK |
 | Monthly | 14,400 epochs (≈ 30 days) | four weekly locks, all paid up front | 4 × 0.03 TNK |
 
-- **Total cost** = the operator's price + a **5% TracVPN platform fee** + **0.03 TNK** Trac network fee per lock.
-  Example: a 1.5 TNK day pass costs 1.5 + 0.075 + 0.03 = **1.605 TNK**. The operator receives 1.5, the platform
-  0.075. A 20 TNK month costs 20 + 1 + 0.12 = **21.12 TNK**.
+- **Total cost** = the operator's price + **0.03 TNK** Trac network fee per lock. TracVPN takes **no fee**: the
+  operator receives the whole price. Example: a 1.5 TNK day pass costs 1.5 + 0.03 = **1.53 TNK**; a 20 TNK month
+  costs 20 + 0.12 = **20.12 TNK**. TracVPN is supported by tips (`tracvpn tip --platform <TNK>`).
+- Exits that have not updated from 0.3 still add a 5% platform fee. The quote shows it on its own line before you
+  pay, and it comes back with a refund like the price.
 - **The plan starts when you pay**, not when you first connect.
 - **Activation.** Each lock has its own secret. Your computer gives the exit the secret of week 1 right away, and of
   each later week shortly before it begins. The exit checks the lock on chain and claims it. A monthly plan's later
@@ -82,9 +84,9 @@ the total is at most that.
 - **Interrupted purchases.** If paying is interrupted (crash, sleep, lost connection), TracVPN blocks buying again
   until `tracvpn plans --recover` has checked what reached the chain. That way you never pay twice by accident.
 
-Fees, prices and the 5% platform fee are fixed in the code (`src/fee.mjs`, `src/plans.mjs`). The fee goes to
-`trac16qdfd6327q8w2p38qk48nv5ksumpx47e2mqa72u8hm4lvsjau0gs5h25m7` on mainnet, and to the same key as
-`testtrac16qdfd6327q8w2p38qk48nv5ksumpx47e2mqa72u8hm4lvsjau0gsthyfnt` on testnet.
+Fees and plan lengths are fixed in the code (`src/fee.mjs`, `src/plans.mjs`). Platform tips, and the legacy 5% fee
+of older exits, go to `trac16qdfd6327q8w2p38qk48nv5ksumpx47e2mqa72u8hm4lvsjau0gs5h25m7` on mainnet, and to the same
+key as `testtrac16qdfd6327q8w2p38qk48nv5ksumpx47e2mqa72u8hm4lvsjau0gsthyfnt` on testnet.
 
 ## Get a Trac node
 
@@ -141,6 +143,7 @@ That is how TracVPN runs on mainnet before mainnet serves HTLC escrow.
 Client:
 
 ```sh
+tracvpn directory                  # exits whose operators chose to be listed, with their terms
 tracvpn info <exit key>            # shows "Free: yes, for anyone" or "by invitation"
 tracvpn connect --exit <exit key>  # SOCKS5 proxy on 127.0.0.1:1080; the admission renews itself while it runs
 ```
@@ -150,26 +153,52 @@ For an invite-only exit, first send the operator your **device key** (`tracvpn a
 Operator (the same rules as [Run an exit](#run-an-exit) apply: the traffic leaves from your IP address):
 
 ```sh
-tracvpn config exit.free invite                 # or "open" for anyone with the exit key (default: off)
+tracvpn config exit.free invite                 # recommended; "open" (anyone with the key) asks you to confirm
 tracvpn config exit.invites <key>,<key>         # device keys allowed when exit.free is invite
 tracvpn config exit.freeDailyGbCap 1            # per free device per UTC day (default 1 GB; "off" for none)
 tracvpn config exit.freeMaxDevices 50           # free devices at once (default 50)
+tracvpn config exit.listed true                 # optional: appear in "tracvpn directory" (default: not listed)
+tracvpn config exit.label "Berlin, home fiber"   # optional: a short name shown in the directory
 tracvpn config exit.enabled true
 tracvpn exit
 ```
 
+- **The directory** has no server. A listed exit announces its key on the peer-to-peer network (HyperDHT) and
+  re-announces every 10 minutes; `tracvpn directory` looks the listings up and asks each exit for its own signed
+  terms. Labels are the operators' own words. Being listed tells strangers your exit exists: with `open`, anyone who
+  finds it can use it.
 - An exit with free access and **no prices** never contacts a Trac RPC. With prices too, it also sells plans; if the
   RPC is down it starts free-only and says why.
 - **Invite** lets in only the device keys you listed. **Open** lets in anyone who has your exit key, so a stranger's
-  traffic leaves from your IP address. Start with invite.
+  traffic leaves from your IP address. Start with invite. Setting `open` needs `--confirm-open` (or a yes when
+  asked), so it is never switched on by accident.
 - A free admission lasts an hour and the client renews it. Removing a key, or turning `exit.free` off and restarting,
   cuts the device off at the next sweep (within a minute).
 - Free devices get the same destination blocks, flow limits and no-logging as paying ones, plus the daily cap.
 
+## Tips
+
+Say thanks to an exit's operator (for example after using their free exit), or support TracVPN itself:
+
+```
+tracvpn tip <exit> 1          # tip the exit's operator 1 TNK (the address comes from the exit)
+tracvpn tip --platform 1      # tip TracVPN
+tracvpn tips                  # tips you sent and whether they confirmed
+```
+
+- A tip is a plain TNK transfer, sent at once. It **cannot be refunded or undone**. The 0.03 TNK network fee is added.
+- TracVPN shows the total (tip + network fee) and your balance, and asks before sending.
+- On mainnet, tips go through Trac's public RPC (`https://tracapi.trac.network`), which relays transfers. It needs
+  no HTLC, so tips work today, with free exits. On testnet they use `rpcUrl`. To use another RPC:
+  `tracvpn config tips.rpcUrl <url>` (`default` to go back).
+- Each tip is capped at 5 TNK on mainnet and 10 on testnet. Change it with `tracvpn config tips.maxTnk <TNK>`.
+- Sending the same tip again within 2 minutes is refused, so a double click never pays twice.
+- Every tip is logged in `tips.json` before it is sent, with its transaction ID.
+
 ## Use with AgentHub
 
 TracVPN is packaged for AgentHub (`agenthub.json`). AgentHub runs `tracvpn start` as a background service, and agents
-use the `vpn_*` MCP tools described in [SKILL.md](SKILL.md). Money tools (`vpn_buy`, `vpn_renew`, `vpn_refund`)
+use the `vpn_*` MCP tools described in [SKILL.md](SKILL.md). Money tools (`vpn_buy`, `vpn_renew`, `vpn_refund`, `vpn_tip`)
 need the exact amount the user approved, and every purchase stays within `limits.maxPlanTnk`, which only the user can
 raise. The exit is the optional `exit` feature, off by default.
 
@@ -185,6 +214,7 @@ TracVPN refuses a data folder or key file that other users can read.
 | `device-key.json` | this computer's VPN identity | optional |
 | `exit-key.json` | an exit's identity; clients pay this key | **Yes**, if you run an exit |
 | `config.json` | settings | optional |
+| `tips.json` | tips you sent, with transaction IDs | optional |
 
 Wallet password: set `TRACVPN_WALLET_PASSWORD_FILE` to a 0600 file holding it, or `TRACVPN_WALLET_PASSWORD`, or type
 it when asked. TracVPN removes both variables from its environment once read.
@@ -195,12 +225,15 @@ it when asked. TracVPN removes both variables from its environment once read.
 tracvpn init | address | balance | status | doctor
 tracvpn config [<key> <value>]
 tracvpn exits [add <name> <exitKey> | remove <name>]
+tracvpn directory
 tracvpn info <exit>
 tracvpn buy <exit> --plan day|month [--max-total <TNK>] [--device <key>]... [--yes]
 tracvpn connect [--plan-id <id>] [--port 1080] [--auth]
 tracvpn check [--port 1080] [--auth <user:pass>]
 tracvpn plans [--recover | --complete <planId> | share <planId> | add <token>]
 tracvpn refund [<planId|lockId|all>] [--yes]
+tracvpn tip <exit> <TNK> | tracvpn tip --platform <TNK> [--yes]
+tracvpn tips
 tracvpn exit
 tracvpn start | stop | health | mcp | key info | version
 tracvpn help [<command>]

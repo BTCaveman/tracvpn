@@ -55,15 +55,18 @@ test('plans: a day is one 480-epoch part, a month four parts of 3,600 epochs', (
   assert.equal(epochsToText(312), '15 h 36 m');
 });
 
-test('quotes: each lock pays 0.03 TNK and 5% of its share; claims are free', () => {
-  const day = quoteText(quote('day', '1.5'));
+test('quotes: each lock pays 0.03 TNK, and the legacy 5% of its share when an exit charges it; claims are free', () => {
+  assert.equal(quote('day', '1.5').fa, 0n, 'this release charges no platform fee');
+  const legacy = { bps: 500n };
+  const day = quoteText(quote('day', '1.5', legacy));
   assert.deepEqual([day.am, day.fa, day.networkFee, day.outlay], ['1.5', '0.075', '0.03', '1.605']);
-  const month = quoteText(quote('month', '20'));
+  const month = quoteText(quote('month', '20', legacy));
   assert.deepEqual([month.am, month.fa, month.networkFee, month.outlay], ['20', '1', '0.12', '21.12']);
   assert.deepEqual(month.tranches.map(t => t.am), ['5', '5', '5', '5']);
   assert.deepEqual([0, 1, 2, 3].map(k => trancheShare(10n, 4, k)), [2n, 2n, 2n, 4n]); // remainder on the last part
   assert.equal(quote('day', '1.5', { feeEnabled: false }).fa, 0n);
-  assert.equal(feeUnits(1n), 1n);
+  assert.equal(feeUnits(1n, 500n), 1n);
+  assert.equal(feeUnits(1n), 0n);
   assert.equal(feeUnits(0n), 0n);
   assert.throws(() => quote('week', '1'), /Unknown plan/);
   assert.throws(() => quote('day', '0'), /above zero/);
@@ -128,10 +131,12 @@ test('device commitment: members prove it with the salt; others, or a wrong salt
   assert.throws(() => deviceCommitment(salt, Array.from({ length: MAX_DEVICES + 1 }, dev)), /1 to 3/);
 });
 
-test('the client only buys standard plans with the published fee', () => {
-  const ok = acceptQuote(signed('month', '20'), { plan: 'month', client: CLIENT });
+test('the client buys standard plans with no fee, or the published legacy fee from older exits', () => {
+  const ok = acceptQuote(signed('month', '20', { bps: 0, fr: null }), { plan: 'month', client: CLIENT });
   assert.equal(ok.priceUnits, units('20'));
-  assert.throws(() => acceptQuote(signed('month', '20', { bps: 0, fr: null }), { plan: 'month', client: CLIENT }), /standard platform fee/);
+  assert.ok(acceptQuote(signed('month', '20'), { plan: 'month', client: CLIENT }), 'a 0.3 exit\'s 5% to the published recipient');
+  assert.throws(() => acceptQuote(signed('month', '20', { bps: 900 }), { plan: 'month', client: CLIENT }), /standard platform fee/);
+  assert.throws(() => acceptQuote(signed('month', '20', { bps: 0, fr: FEE_TO }), { plan: 'month', client: CLIENT }), /standard platform fee/);
   assert.throws(() => acceptQuote(signed('month', '20', { fr: 'testtrac1someoneelse' }), { plan: 'month', client: CLIENT }), /standard platform fee/);
   assert.throws(() => acceptQuote(signed('month', '20', { p: 100 }), { plan: 'month', client: CLIENT }), /standard length/);
   assert.throws(() => acceptQuote(signed('day', '1.5', { ca: 'trac1op', net: 'trac' }), { plan: 'day', client: CLIENT }), /another Trac network|standard platform fee/);

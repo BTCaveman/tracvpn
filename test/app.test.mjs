@@ -58,14 +58,14 @@ test('buy a month through the app; the session activates part 2 only when it beg
 
   const dry = await me.app.buy({ exitKey, plan: 'month' });
   assert.equal(dry.paid, false);
-  assert.equal(dry.quote.totalTnk, '21.12');
+  assert.equal(dry.quote.totalTnk, '20.12');
   assert.equal(dry.quote.tranches, 4);
   assert.equal(dry.quote._signed, undefined, 'the raw signed quote stays internal');
   await assert.rejects(me.app.buy({ exitKey, plan: 'month', confirmTotal: '21' }), err => err.code === 'changed');
   assert.equal(msb.bal(me.address), units('30'));
 
   const steps = [];
-  const r = await me.app.buy({ exitKey, plan: 'month', confirmTotal: '21.12', onProgress: e => steps.push(e.step) });
+  const r = await me.app.buy({ exitKey, plan: 'month', confirmTotal: '20.12', onProgress: e => steps.push(e.step) });
   assert.equal(r.activated, true);
   assert.equal(r.complete, true);
   assert.deepEqual(steps.slice(0, 6), ['quote', 'lock', 'signed', 'broadcast', 'confirmed', 'activate']);
@@ -96,22 +96,22 @@ test('M4: an unfinished purchase blocks paying again until recovered; recover re
   const { msb, exitKey, machine } = await setup(t);
   const me = await machine('laptop');
   msb.state.balances.set(me.address, units('10'));
-  const r = await me.app.buy({ exitKey, plan: 'day', confirmTotal: '1.605' });
+  const r = await me.app.buy({ exitKey, plan: 'day', confirmTotal: '1.53' });
   // Simulate a crash after broadcast: the record says 'locking' though the lock is on chain.
   const store = me.app.store(await me.app.wallet());
   store.update(all => { all[r.planId].tranches[0].state = 'locking'; });
-  await assert.rejects(me.app.buy({ exitKey, plan: 'day', confirmTotal: '1.605' }), err => err.code === 'unfinished');
+  await assert.rejects(me.app.buy({ exitKey, plan: 'day', confirmTotal: '1.53' }), err => err.code === 'unfinished');
   const rec = await me.app.recover();
   assert.deepEqual(rec.report.map(x => [x.result, x.status]), [['on_chain', 'CLAIMED']]);
   assert.equal(store.get(r.planId).tranches[0].state, 'locked');
-  assert.equal(msb.bal(me.address), units('10') - units('1.605'));
+  assert.equal(msb.bal(me.address), units('10') - units('1.53'));
 });
 
 test('refunds: only unactivated parts, only after their refund epoch; the quote tells the exact amount', async t => {
   const { msb, exitKey, machine, exit } = await setup(t);
   const me = await machine('laptop');
   msb.state.balances.set(me.address, units('30'));
-  const r = await me.app.buy({ exitKey, plan: 'month', confirmTotal: '21.12' });
+  const r = await me.app.buy({ exitKey, plan: 'month', confirmTotal: '20.12' });
   let q = await me.app.refundQuote(r.planId);
   assert.equal(q.refundable.length, 0);
   assert.equal(q.later.length, 3);
@@ -120,11 +120,11 @@ test('refunds: only unactivated parts, only after their refund epoch; the quote 
   await exit.close();
   msb.state.epoch = 1000n + 3600n + 480n;
   q = await me.app.refundQuote('all');
-  assert.equal(q.refundTnk, '5.25');
+  assert.equal(q.refundTnk, '5');
   await assert.rejects(me.app.refund({ target: 'all', confirmTnk: '6' }), err => err.code === 'changed');
-  const done = await me.app.refund({ target: 'all', confirmTnk: '5.25' });
-  assert.equal(done.refundedTnk, '5.25');
-  assert.equal(msb.bal(me.address), units('30') - units('21.12') + units('5.25'));
+  const done = await me.app.refund({ target: 'all', confirmTnk: '5' });
+  assert.equal(done.refundedTnk, '5');
+  assert.equal(msb.bal(me.address), units('30') - units('20.12') + units('5'));
 });
 
 test('multi-device: buy for another device, share the plan, the other device joins (L12)', async t => {
@@ -132,7 +132,7 @@ test('multi-device: buy for another device, share the plan, the other device joi
   const laptop = await machine('laptop');
   const phone = await machine('phone');
   msb.state.balances.set(laptop.address, units('10'));
-  const r = await laptop.app.buy({ exitKey, plan: 'day', confirmTotal: '1.605', devices: [phone.deviceKey] });
+  const r = await laptop.app.buy({ exitKey, plan: 'day', confirmTotal: '1.53', devices: [phone.deviceKey] });
   assert.equal(r.activated, true);
   const { token } = await laptop.app.sharePlan(r.planId);
   assert.ok(!Buffer.from(token, 'base64url').toString().includes('"secret'), 'a share token carries no secrets');
@@ -153,11 +153,11 @@ test('selectPlan never guesses; the spending limit is enforced on every purchase
   const me = await machine('laptop');
   await assert.rejects(me.app.selectPlan(), err => err.code === 'no_plan');
   msb.state.balances.set(me.address, units('100'));
-  const a = await me.app.buy({ exitKey, plan: 'day', confirmTotal: '1.605' });
+  const a = await me.app.buy({ exitKey, plan: 'day', confirmTotal: '1.53' });
   assert.equal((await me.app.selectPlan()).planId, a.planId);
-  await me.app.buy({ exitKey, plan: 'day', confirmTotal: '1.605' });
+  await me.app.buy({ exitKey, plan: 'day', confirmTotal: '1.53' });
   await assert.rejects(me.app.selectPlan(), err => err.code === 'ambiguous' && err.choices.length === 2);
-  setConfig('limits.maxPlanTnk', '1.6', me.home);
-  await assert.rejects(me.app.buy({ exitKey, plan: 'day', confirmTotal: '1.605' }), err => err.code === 'over_limit');
+  setConfig('limits.maxPlanTnk', '1.5', me.home);
+  await assert.rejects(me.app.buy({ exitKey, plan: 'day', confirmTotal: '1.53' }), err => err.code === 'over_limit');
   setConfig('limits.maxPlanTnk', '50', me.home);
 });

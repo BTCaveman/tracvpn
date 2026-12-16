@@ -13,7 +13,9 @@ import { Exit } from './exit.mjs';
 import { ExitPolicy } from './policy.mjs';
 import { PLANS, quote as priceQuote, trancheWindow, epochsToText, epochsFromNowText, REVEAL_LEAD_EPOCHS } from './plans.mjs';
 import { units, tnk, parseUnits } from './units.mjs';
-import { isAddress, prefixOf } from './fee.mjs';
+import { isAddress, prefixOf, FEE_RECIPIENTS } from './fee.mjs';
+import { lookupExits, directoryTopic } from './directory.mjs';
+import { Tipper, PUBLIC_RPC, TIP_DEFAULTS } from './tip.mjs';
 import { clean } from './text.mjs';
 
 export const VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
@@ -75,6 +77,56 @@ export class App {
   limitFor(network) {
     const l = this.config().limits;
     return units(String(network === 'mainnet' ? l.mainnetMaxPlanTnk : l.maxPlanTnk));
+  }
+
+  // ---- tips ----
+
+  tipper(wallet) {
+    const c = this.config();
+    const rpcUrl = c.tips?.rpcUrl ?? (c.network === 'mainnet' ? PUBLIC_RPC.mainnet : c.rpcUrl);
+    return new Tipper({ network: c.network, rpcUrl, wallet, logFile: join(this.home, 'tips.json'), config: tracConfig(c.network),
+      maxTnk: c.tips?.maxTnk ?? TIP_DEFAULTS.maxTnk[c.network], ...(this.fetchImpl && { fetchImpl: this.fetchImpl, pollMs: 10 }) });
+  }
+
+  /** Who a tip goes to: an exit's operator (asked from the exit itself), or TracVPN ("platform"). */
+  async #tipTarget({ exitKey, to = 'operator' }, wallet) {
+    if (to === 'platform') {
+      const fr = FEE_RECIPIENTS[prefixOf(wallet.address)];
+      if (!fr) throw new AppError('bad_request', 'TracVPN has no tip address on this network.');
+      return { address: fr, label: 'TracVPN', exitKey: null };
+    }
+    if (to !== 'operator') throw new AppError('bad_request', 'Tip "operator" (the exit\'s operator) or "platform" (TracVPN).');
+    if (!exitKey) throw new AppError('bad_request', 'Name the exit whose operator you want to tip.');
+    const info = await this.exitInfo(exitKey);
+    return { address: info.operator, label: 'the operator of exit ' + info.exitKey.slice(0, 12) + '…', exitKey: info.exitKey };
+  }
+
+  /** What a tip costs (tip + network fee). Moves nothing. */
+  async tipQuote({ exitKey, to = 'operator', amount }) {
+    const wallet = await this.wallet();
+    const target = await this.#tipTarget({ exitKey, to }, wallet);
+    try {
+      const q = await this.tipper(wallet).quote({ to: target.address, amount });
+      return { ...q, recipient: target.label, platform: to === 'platform', exitKey: target.exitKey, real: this.config().network === 'mainnet' };
+    } catch (error) { throw error instanceof AppError ? error : new AppError('bad_request', error.message); }
+  }
+
+  /** MONEY. Send a tip. confirmTnk must equal tipQuote's totalTnk. Sent at once; cannot be refunded. */
+  async tip({ exitKey, to = 'operator', amount, confirmTnk, again = false }) {
+    const wallet = await this.wallet();
+    const target = await this.#tipTarget({ exitKey, to }, wallet);
+    try {
+      const r = await this.tipper(wallet).send({ to: target.address, amount, confirmTnk, again, memo: { platform: to === 'platform', ...(target.exitKey && { exitKey: target.exitKey }) } });
+      return { tx: r.tx, confirmed: r.confirmed, amountTnk: r.amountTnk, networkFeeTnk: r.feeTnk, to: target.address, recipient: target.label };
+    } catch (error) { throw error instanceof AppError ? error : new AppError('tip_failed', error.message); }
+  }
+
+  /** Tips you sent, newest first, with whether each confirmed. */
+  async tips({ limit = 50 } = {}) {
+    const wallet = await this.wallet();
+    const t = this.tipper(wallet);
+    await t.refresh().catch(() => {});
+    return { tips: t.list({ limit }), maxTnk: t.max ? String(this.config().tips?.maxTnk ?? TIP_DEFAULTS.maxTnk[this.config().network]) : null };
   }
 
   // ---- setup and status ----
@@ -189,7 +241,8 @@ export class App {
       dailyGb: Number.isFinite(res.free.dailyBytes) && res.free.dailyBytes > 0 ? Math.round(res.free.dailyBytes / 1e7) / 100 : null,
       howTo: access === 'open' ? `Free for anyone: tracvpn connect --exit ${exitKey}` : `Free by invitation: give the operator your device key (tracvpn address), then: tracvpn connect --exit ${exitKey}`,
     };
-    return { exitKey, operator: res.operator, prices, fee: { bps: Number(res.fee?.bps) || 0, recipient: isAddress(res.fee?.recipient) ? res.fee.recipient : null }, epoch: /^\d{1,19}$/.test(res.epoch ?? '') ? res.epoch : null, quotes: res.quotes ?? {}, free: free || null };
+    const label = typeof res.label === 'string' ? clean(res.label, 40) || null : null;
+    return { exitKey, operator: res.operator, label, prices, fee: { bps: Number(res.fee?.bps) || 0, recipient: isAddress(res.fee?.recipient) ? res.fee.recipient : null }, epoch: /^\d{1,19}$/.test(res.epoch ?? '') ? res.epoch : null, quotes: res.quotes ?? {}, free: free || null };
   }
 
   /**
@@ -212,7 +265,7 @@ export class App {
     const rail = this.rail(wallet);
     const [networkFee, epoch, balance] = await Promise.all([rail.networkFee(), rail.currentEpoch(), rail.balance()]);
     const priceText = tnk(q.priceUnits);
-    const pq = priceQuote(plan, priceText, { networkFee, feeEnabled: !!q.fr });
+    const pq = priceQuote(plan, priceText, { networkFee, feeEnabled: !!q.fr, bps: BigInt(q.bps) });
     const p = q.p;
     const schedule = pq.tranches.map((t, k) => {
       const w = trancheWindow(epoch, p, k);
@@ -529,7 +582,7 @@ export class App {
     let prices = Object.fromEntries(Object.entries(c.exit.prices).filter(([p]) => Object.hasOwn(PLANS, p)));
     const freeAccess = ['open', 'invite'].includes(c.exit.free) ? c.exit.free : 'off';
     if (Object.keys(prices).length === 0 && freeAccess === 'off') {
-      throw new AppError('no_price', 'Set a price (tracvpn config exit.prices.day 1.5) or offer free access (tracvpn config exit.free open, or invite).');
+      throw new AppError('no_price', 'Set a price (tracvpn config exit.prices.day 1.5) or offer free access (tracvpn config exit.free invite, then add device keys to exit.invites).');
     }
     const wallet = await this.wallet();
     const prefix = tracConfig(c.network).addressPrefix;
@@ -554,11 +607,38 @@ export class App {
       policy: new ExitPolicy({ ipv6: c.exit.ipv6 === true }), ledgerFile: join(this.home, 'exit-ledger.json'),
       options: { maxBytesPerPlanPerDay: c.exit.dailyGbCap ? Math.round(c.exit.dailyGbCap * 1e9) : 0, shareLocalAddress: c.exit.lanClients === true },
       free: { access: freeAccess, invites: c.exit.invites ?? [], maxDevices: Number(c.exit.freeMaxDevices) || 50,
-        maxBytesPerDevicePerDay: c.exit.freeDailyGbCap === 0 ? 0 : Math.round((Number(c.exit.freeDailyGbCap) || 1) * 1e9) }, log,
+        maxBytesPerDevicePerDay: c.exit.freeDailyGbCap === 0 ? 0 : Math.round((Number(c.exit.freeDailyGbCap) || 1) * 1e9) },
+      listed: c.exit.listed === true, label: c.exit.label ?? null, log,
     });
     try { await exit.start(); } catch (err) { await dht.destroy({ force: true }).catch(() => {}); throw err; }
     return { exit, dht, exitKey: keyPair.publicKey.toString('hex'), payout, claimer: wallet.address, prices, network: c.network, ipv6: c.exit.ipv6 === true,
-      free: freeAccess, invites: (c.exit.invites ?? []).length, ...(paidOff && { paidOff }) };
+      free: freeAccess, invites: (c.exit.invites ?? []).length, listed: c.exit.listed === true, ...(paidOff && { paidOff }) };
+  }
+
+  /**
+   * The public directory: exits on this network that chose to be listed, each with the terms it gives itself (the
+   * same checks as exitInfo). Exits that do not answer are left out. Labels are the operators' own text.
+   */
+  async directory({ max = 30, timeoutMs = 10_000 } = {}) {
+    const c = this.config();
+    const prefix = tracConfig(c.network).addressPrefix;
+    return this.withDht(async dht => {
+      const keys = await lookupExits(dht, directoryTopic(prefix), { max, timeoutMs });
+      const exits = [];
+      const queue = [...keys];
+      const worker = async () => {
+        for (let key = queue.shift(); key; key = queue.shift()) {
+          try {
+            const res = await new Client({ dht, keyPair: DHT.keyPair(), exitKey: key, options: { ...this.clientOptions, connectTimeoutMs: 8000 } }).info();
+            const info = this.#checkInfo(key, res);
+            exits.push({ exitKey: key, label: info.label, operator: info.operator, prices: info.prices, free: info.free ? { access: info.free.access, dailyGb: info.free.dailyGb } : null, feeBps: info.fee.bps });
+          } catch { /* offline, refused or on another network: not shown */ }
+        }
+      };
+      await Promise.all(Array.from({ length: 6 }, worker));
+      exits.sort((a, b) => (b.free ? 1 : 0) - (a.free ? 1 : 0) || String(a.label ?? '~').localeCompare(String(b.label ?? '~')));
+      return { network: c.network, found: keys.length, exits, note: 'Listings are self-published by exit operators. Labels are their own words, not checked.' };
+    });
   }
 
   /** Connect to a free exit: checks it offers free access, then joins with this device's key. Returns the session. */

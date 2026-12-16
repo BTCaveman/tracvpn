@@ -19,11 +19,10 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 const { App, AppError, VERSION } = await import('../src/app.mjs');
 const { PlanSession } = await import('../src/session.mjs');
-const { dataDir, setConfig, loadConfig, saveExit, setWalletPassword, hasPasswordSource, walletFile, SETTERS } = await import('../src/store.mjs');
+const { dataDir, setConfig, loadConfig, saveExit, setWalletPassword, hasPasswordSource, walletFile, SETTERS, OPEN_EXIT_WARNING } = await import('../src/store.mjs');
 const { readKeyPair, loadOrCreateKeyPair } = await import('../src/keys.mjs');
 const { PLANS, quote: priceQuote, DEFAULT_NETWORK_FEE, epochsToText, epochsFromNowText } = await import('../src/plans.mjs');
 const { units, tnk } = await import('../src/units.mjs');
-const { feePercent } = await import('../src/fee.mjs');
 const { clean } = await import('../src/text.mjs');
 const { interactive, confirm, secret } = await import('../src/prompt.mjs');
 const { isRunning, callControl, readControl, serveControl } = await import('../src/control.mjs');
@@ -38,13 +37,16 @@ const COMMANDS = {
   balance: { usage: 'tracvpn balance', about: 'TNK balance of the wallet' },
   status: { usage: 'tracvpn status', about: 'network, wallet, chain connection, plans, proxy and exit at a glance' },
   doctor: { usage: 'tracvpn doctor', about: 'check the setup and say how to fix what is missing' },
-  config: { usage: 'tracvpn config [<key> <value>]', about: 'show settings, or set one', opts: ['confirm-mainnet'] },
+  config: { usage: 'tracvpn config [<key> <value>]', about: 'show settings, or set one', opts: ['confirm-mainnet', 'confirm-open'] },
   exits: { usage: 'tracvpn exits [add <name> <exitKey> | remove <name>]', about: 'exits you saved by name' },
+  directory: { usage: 'tracvpn directory', about: 'exits whose operators chose to be listed, with their prices and free access' },
   info: { usage: 'tracvpn info <exit>', about: 'an exit\'s operator, prices and full cost of each plan' },
   buy: { usage: 'tracvpn buy <exit> --plan day|month [--max-total <TNK>] [--device <key>]... [--yes]', about: 'buy a plan (shows the full cost first; asks before paying)', opts: ['plan', 'max-total', 'max-price', 'device', 'yes'] },
   connect: { usage: 'tracvpn connect [--plan-id <id> | --exit <exit>] [--port 1080] [--auth]', about: 'start the local SOCKS5 proxy (127.0.0.1) for your plan, or through a free exit', opts: ['plan-id', 'exit', 'port', 'auth'] },
   check: { usage: 'tracvpn check [--port 1080] [--auth <user:pass>]', about: 'show the IP address websites see through the running proxy', opts: ['port', 'auth'] },
   plans: { usage: 'tracvpn plans [--recover | --complete <planId> | share <planId> | add <token>]', about: 'your plans, their state and time left', opts: ['recover', 'complete'] },
+  tip: { usage: 'tracvpn tip <exit> <TNK> | tracvpn tip --platform <TNK> [--yes]', about: 'tip an exit\'s operator, or TracVPN itself (shows the total first; asks before sending)', opts: ['platform', 'yes'] },
+  tips: { usage: 'tracvpn tips', about: 'tips you sent and whether they confirmed' },
   refund: { usage: 'tracvpn refund [<planId|lockId|all>] [--yes]', about: 'take back locks no exit activated (shows the amount first)', opts: ['yes'] },
   exit: { usage: 'tracvpn exit', about: 'run an exit node (needs exit.enabled true, and a price or free access)' },
   start: { usage: 'tracvpn start [--data <dir>]', about: 'run TracVPN as a background service for AgentHub (control API, proxy, exit)' },
@@ -58,8 +60,8 @@ const COMMANDS = {
 
 const OPTIONS = {
   plan: { type: 'string' }, 'max-total': { type: 'string' }, 'max-price': { type: 'string' }, device: { type: 'string', multiple: true },
-  yes: { type: 'boolean', short: 'y' }, 'plan-id': { type: 'string' }, exit: { type: 'string' }, port: { type: 'string' }, auth: { type: 'string' },
-  recover: { type: 'boolean' }, complete: { type: 'string' }, file: { type: 'string' }, 'confirm-mainnet': { type: 'boolean' },
+  yes: { type: 'boolean', short: 'y' }, platform: { type: 'boolean' }, 'plan-id': { type: 'string' }, exit: { type: 'string' }, port: { type: 'string' }, auth: { type: 'string' },
+  recover: { type: 'boolean' }, complete: { type: 'string' }, file: { type: 'string' }, 'confirm-mainnet': { type: 'boolean' }, 'confirm-open': { type: 'boolean' },
   json: { type: 'boolean' }, data: { type: 'string' }, help: { type: 'boolean', short: 'h' }, version: { type: 'boolean', short: 'v' },
 };
 const GLOBAL_OPTS = new Set(['json', 'data', 'help', 'version']);
@@ -84,7 +86,7 @@ const commandHelp = name => `${COMMANDS[name].usage}\n  ${COMMANDS[name].about}\
 const DETAIL = {
   buy: `Options:
   --plan day|month     a day pass (24 h) or a month (30 days, paid as 4 weekly parts)
-  --max-total <TNK>    the most you will pay in all (price + ${feePercent()} platform fee + network fees)
+  --max-total <TNK>    the most you will pay in all (price + network fees, + platform fee if the exit charges one)
   --device <key>       also allow another of your devices (its "tracvpn address" device key); up to 2
   --yes                pay without asking (scripts must also give --max-total)
 
@@ -216,6 +218,7 @@ const commands = {
         out(`exit.payoutAddress ${c.exit.payoutAddress ?? 'off (the wallet)'}`);
         out(`exit.free          ${c.exit.free ?? 'off'}${c.exit.free === 'invite' ? `  (${(c.exit.invites ?? []).length} invited device${(c.exit.invites ?? []).length === 1 ? '' : 's'}: exit.invites)` : ''}`);
         out(`exit.freeDailyGbCap ${c.exit.freeDailyGbCap === 0 ? 'off' : `${c.exit.freeDailyGbCap ?? 1} GB per free device per day`}`);
+        out(`exit.listed        ${c.exit.listed === true}${c.exit.label ? `   exit.label ${c.exit.label}` : ''}`);
         out(`exit.ipv6          ${c.exit.ipv6}`);
         out(`exit.lanClients    ${c.exit.lanClients}`);
         out(`exit.quoteKeys     ${c.exit.quoteKeys?.length ? c.exit.quoteKeys.join(',') : 'off'}`);
@@ -232,7 +235,13 @@ const commands = {
       confirmMainnet = await confirm('Switch to mainnet?');
       if (!confirmMainnet) { out('Unchanged.'); return; }
     }
-    const r = setConfig(key, value, dataDir(), { confirmMainnet });
+    let confirmOpen = opts['confirm-open'] === true;
+    if (key === 'exit.free' && value === 'open' && loadConfig().exit.free !== 'open' && !confirmOpen && interactive()) {
+      note(OPEN_EXIT_WARNING);
+      confirmOpen = await confirm('Open this exit to anyone with its key?');
+      if (!confirmOpen) { out('Unchanged.'); return; }
+    }
+    const r = setConfig(key, value, dataDir(), { confirmMainnet, confirmOpen });
     const extra = {};
     if (key === 'network') {
       try { extra.address = (await new App().address()).address; } catch {}
@@ -263,18 +272,34 @@ const commands = {
     throw usageError(`Usage: ${COMMANDS.exits.usage}`);
   },
 
+  async directory() {
+    note('Looking up listed exits on the peer-to-peer network (about 10 seconds)...');
+    const r = await app.directory();
+    emit(() => {
+      if (!r.exits.length) return out(`No listed exits answered on ${r.network}${r.found ? ` (${r.found} listed, none reachable)` : ''}. Operators list theirs with: tracvpn config exit.listed true`);
+      out(`${r.exits.length} listed exit${r.exits.length === 1 ? '' : 's'} on ${r.network}. Labels are the operators' own words, not checked.`);
+      for (const x of r.exits) {
+        const terms = [x.free ? (x.free.access === 'open' ? 'free for anyone' : 'free by invitation') : null,
+          ...Object.entries(x.prices).map(([p, v]) => `${p} ${v} TNK`)].filter(Boolean).join(', ') || 'no plans right now';
+        out(`  ${(x.label ?? '(no label)').padEnd(22)} ${terms}`);
+        out(`  ${''.padEnd(22)} ${x.exitKey}`);
+      }
+      out('Details: tracvpn info <exit key>. Save one: tracvpn exits add <name> <exit key>');
+    }, r);
+  },
+
   async info(args) {
     if (!args[0]) throw usageError(`Usage: ${COMMANDS.info.usage}`);
     note('Asking the exit over the peer-to-peer network...');
     const r = await app.exitInfo(args[0]);
     const rows = Object.entries(r.prices).map(([p, price]) => {
-      const q = priceQuote(p, price, { networkFee: DEFAULT_NETWORK_FEE, feeEnabled: !!r.fee.recipient });
+      const q = priceQuote(p, price, { networkFee: DEFAULT_NETWORK_FEE, feeEnabled: !!r.fee.recipient, bps: BigInt(r.fee.bps) });
       return { plan: p, label: PLANS[p].label, length: epochsToText(PLANS[p].epochs), priceTnk: price, totalTnk: tnk(q.outlay), locks: PLANS[p].tranches };
     });
     emit(() => {
       out(`Exit      ${r.exitKey}`);
       out(`Operator  ${r.operator}`);
-      out(`Fee       ${r.fee.bps / 100}% platform fee to ${r.fee.recipient ?? 'nobody'}`);
+      out(r.fee.bps ? `Fee       ${r.fee.bps / 100}% platform fee to ${r.fee.recipient} (an older exit)` : 'Fee       none (TracVPN is supported by tips: tracvpn tip --platform <TNK>)');
       if (r.free) {
         out(`Free      ${r.free.access === 'open' ? 'yes, for anyone' : 'by invitation (only device keys the operator added)'}${r.free.dailyGb ? `, up to ${r.free.dailyGb} GB a day` : ''}. No payment, no Trac RPC needed.`);
         out(`          ${r.free.howTo}`);
@@ -423,6 +448,39 @@ const commands = {
     }, r);
   },
 
+  async tip(args, opts) {
+    const platform = opts.platform === true;
+    const [exitArg, amountArg] = platform ? [null, args[0]] : args;
+    const problems = [];
+    if (!platform && !exitArg) problems.push('Name the exit whose operator you want to tip: tracvpn tip <exit> <TNK>, or tip TracVPN: tracvpn tip --platform <TNK>');
+    if (!amountArg || !/^\d{1,12}(\.\d{1,18})?$/.test(amountArg)) problems.push('Give the tip in TNK, like 1 or 0.5.');
+    if (problems.length) throw usageError(problems.join('\n'));
+    const base = { exitKey: exitArg, to: platform ? 'platform' : 'operator', amount: amountArg };
+    if (!platform) note('Asking the exit for its operator address...');
+    const q = await app.tipQuote(base);
+    if (!JSON_OUT) {
+      out(`Tip ${q.recipient}${platform ? '' : ` (${q.to})`}`);
+      out(`  Tip          ${q.amountTnk} TNK${q.real ? '  (REAL TNK)' : ''}`);
+      out(`  Network fee  ${q.networkFeeTnk} TNK`);
+      out(`  Total        ${q.totalTnk} TNK   (balance ${q.balanceTnk} TNK, sent through ${q.rpc})`);
+      out('  A tip is sent at once and cannot be refunded.');
+    }
+    if (!q.enough) throw new AppError('cannot_pay', `Not enough TNK: the tip needs ${q.totalTnk} and the balance is ${q.balanceTnk}. Nothing was sent.`);
+    let go = opts.yes === true;
+    if (!go && interactive() && !JSON_OUT) go = await confirm(`Send ${q.totalTnk} TNK${q.real ? ' (REAL TNK)' : ''} now?`);
+    if (!go) { emit(() => out('Nothing sent. Add --yes to send.'), { sent: false, quote: q }); return; }
+    const r = await app.tip({ ...base, confirmTnk: q.totalTnk });
+    emit(() => out(r.confirmed ? `Thank you! Sent ${r.amountTnk} TNK to ${r.recipient}. Transaction ${r.tx}` : `Sent to the network, not confirmed yet. Transaction ${r.tx}. Check with: tracvpn tips`), { sent: true, ...r });
+  },
+
+  async tips() {
+    const r = await app.tips();
+    emit(() => {
+      if (!r.tips.length) return out('No tips sent yet. Tip an exit\'s operator with: tracvpn tip <exit> <TNK>');
+      for (const t of r.tips) out(`${new Date(t.at).toISOString().slice(0, 16).replace('T', ' ')}  ${t.amountTnk.padStart(8)} TNK  to ${t.platform ? 'TracVPN' : t.to.slice(0, 20) + '…'}  ${t.status}  ${t.tx.slice(0, 16)}…`);
+    }, r);
+  },
+
   async refund(args, opts) {
     const target = args[0] ? (args[0] === 'all' ? 'all' : lockArg(args[0])) : 'all';
     const q = await app.refundQuote(target);
@@ -456,9 +514,10 @@ const commands = {
       out(`Exit key:  ${r.exitKey}`);
       if (plan) {
         out(`Paid to:   ${r.payout}${r.payout === r.claimer ? '  (this machine\'s wallet; consider exit.payoutAddress)' : ''}`);
-        out(`Prices:    ${Object.entries(r.prices).map(([p, v]) => `${p} ${v} TNK`).join(', ')}  (+${feePercent()} platform fee paid by the client)`);
+        out(`Prices:    ${Object.entries(r.prices).map(([p, v]) => `${p} ${v} TNK`).join(', ')}  (you get the full price; TracVPN takes no fee)`);
       } else out(`Prices:    none${r.paidOff ? ` (${r.paidOff})` : ''}`);
       if (r.free !== 'off') out(`Free:      ${r.free === 'open' ? 'open to anyone with the exit key' : `by invitation (${r.invites} device${r.invites === 1 ? '' : 's'} in exit.invites)`}. No payment, no chain.`);
+      out(`Listed:    ${r.listed ? 'yes, in the public directory (tracvpn directory)' : 'no (to be found by others: tracvpn config exit.listed true)'}`);
       out(`Blocked:   this machine's addresses and networks, private ranges, ${r.ipv6 ? '' : 'all IPv6, '}mail, Windows file sharing and common P2P ports.`);
       if (plan) out(`Clients:   tracvpn buy ${r.exitKey} --plan ${plan}`);
       if (r.free !== 'off') out(`Clients:   tracvpn connect --exit ${r.exitKey}`);
@@ -562,13 +621,13 @@ function printQuote(q) {
   const row = (label, value) => out(`  ${label.padEnd(24)}${value}`);
   out(`${q.label} (${q.length}) from ${q.operator}${q.real ? '   ** MAINNET: REAL TNK **' : ''}`);
   row('Price to operator', `${q.priceTnk} TNK`);
-  row(`Platform fee (${feePercent()})`, `${q.platformFeeTnk} TNK`);
+  if (q.platformFeeTnk !== '0') row('Platform fee (older exit)', `${q.platformFeeTnk} TNK`);
   row(`Network fee (${q.tranches} lock${q.tranches > 1 ? 's' : ''})`, `${q.networkFeeTnk} TNK`);
   row('Total now', `${q.totalTnk} TNK   (balance ${q.balanceTnk} TNK, your limit ${q.limitTnk} TNK)`);
   row('Runs', `from now until ≈ ${q.endsAt} (${est})`);
   if (q.tranches > 1) {
     out(`  Paid as ${q.tranches} parts of ${q.trancheLength}; each is released to the operator only as it begins:`);
-    for (const s of q.schedule) out(`    part ${s.k + 1}: ${s.amount} + ${s.fee} fee TNK, from ≈ ${s.startsAt}`);
+    for (const s of q.schedule) out(`    part ${s.k + 1}: ${s.amount}${s.fee !== '0' ? ` + ${s.fee} fee` : ''} TNK, from ≈ ${s.startsAt}`);
   }
   for (const t of q.terms) out(`  • ${t}`);
 }

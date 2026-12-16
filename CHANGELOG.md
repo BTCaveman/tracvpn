@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.4.0
+
+No platform fee
+- TracVPN takes no fee on plans: the operator gets the whole price and the client pays price + network fees.
+  TracVPN is supported by tips only. Exits from 0.3 still quote 5% to the published recipient; 0.4 clients accept
+  that and show it as its own line. 0.3 clients refuse 0.4 exits' fee-free quotes, so update clients too.
+
+Exit directory and safer defaults
+- Opt-in public directory with no server: `exit.listed true` (and an optional `exit.label`) announces the exit on a
+  HyperDHT topic per network. `tracvpn directory` / `vpn_directory` list the listed exits with the terms each one
+  gives itself. Exits are not listed by default.
+- `exit.free open` now needs `--confirm-open` (or a yes when asked): it lets anyone with the key use your connection.
+  Hints point to `invite` first.
+- `PROTOCOL.md`: the exit protocol, quotes, locks, free access and the directory, written down.
+
+Tips
+- `tracvpn tip <exit> <TNK>` tips an exit's operator (the address comes from the exit); `tracvpn tip --platform
+  <TNK>` tips TracVPN. `tracvpn tips` lists them. MCP tools: `vpn_tip_quote`, `vpn_tip` (money, `confirmTnk`),
+  `vpn_tips`.
+- A tip is a plain TNK transfer, sent at once and not refundable. On mainnet it goes through Trac's public RPC
+  (`tracapi.trac.network`), so it works with free exits and no HTLC. Settings: `tips.rpcUrl`, `tips.maxTnk` (default
+  5 TNK on mainnet, 10 on testnet, per tip).
+- The same tip twice within 2 minutes is refused. Each tip is logged before it is sent.
+
 ## 0.3.0
 
 Free exits: no payment, no chain

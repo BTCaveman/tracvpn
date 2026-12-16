@@ -137,7 +137,8 @@ test('app: config keys, a free exit starts on mainnet with no RPC, and a client 
   setConfig('exit.lanClients', 'true', home);
   assert.throws(() => setConfig('exit.free', 'yes', home), /off, invite/);
   assert.throws(() => setConfig('exit.invites', 'xyz', home), /device keys/);
-  setConfig('exit.free', 'open', home);
+  assert.throws(() => setConfig('exit.free', 'open', home), /ANYONE[\s\S]*--confirm-open/);
+  setConfig('exit.free', 'open', home, { confirmOpen: true });
   setConfig('exit.freeDailyGbCap', '2', home);
   assert.equal(loadConfig(home).exit.freeDailyGbCap, 2);
 

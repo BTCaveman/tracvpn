@@ -53,11 +53,15 @@ export class VpnDaemon {
   }
 
   doctor() { return this.app.doctor(); }
-  exits() { return { saved: this.app.config().saved, note: 'There is no public exit directory yet: get an exit key from its operator.' }; }
+  exits() { return { saved: this.app.config().saved, note: 'Find listed exits with vpn_directory, or get an exit key from its operator.' }; }
   exitInfo({ exit }) { return this.app.exitInfo(exit); }
+  directory() { return this.app.directory(); }
   quote({ exit, plan, devices = [] }) { return this.app.quote({ exitKey: exit, plan, devices }); }
   plans() { return this.app.plans(); }
   refundQuote({ target = 'all' } = {}) { return this.app.refundQuote(target); }
+  tipQuote({ exit, to = 'operator', amount }) { return this.app.tipQuote({ exitKey: exit, to, amount }); }
+  tips({ limit } = {}) { return this.app.tips({ limit }); }
+  tip({ exit, to = 'operator', amount, confirmTnk, again }) { return this.app.tip({ exitKey: exit, to, amount, confirmTnk, again }); }
 
   /** Rows for the AgentHub page panels. */
   async panel({ name }) {

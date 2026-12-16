@@ -27,6 +27,7 @@ import { ByteReader, encodeFrame, pipeBoth } from './io.mjs';
 import { ExitPolicy } from './policy.mjs';
 import { EPOCH_SECONDS, PLANS, QUOTE_TTL_EPOCHS } from './plans.mjs';
 import { feeRecipientFor, FEE_RECIPIENTS, FEE_BPS, prefixOf } from './fee.mjs';
+import { Listing, directoryTopic, LABEL_MAX } from './directory.mjs';
 import { signQuote } from './quote.mjs';
 import { units, parseUnits } from './units.mjs';
 import { writeJsonPrivate } from './store.mjs';
@@ -71,7 +72,7 @@ export class Exit {
    * quoteKeys: extra exit public keys (hex) of the same operator whose quotes this exit honours.
    * ledgerFile: where admitted devices are kept across restarts (none = memory only).
    */
-  constructor({ dht, keyPair, rail = null, checkRail = null, operator, prices = {}, recipients, quoteKeys = [], policy = new ExitPolicy(), ledgerFile = null, options = {}, free = {}, log = () => {} }) {
+  constructor({ dht, keyPair, rail = null, checkRail = null, operator, prices = {}, recipients, quoteKeys = [], policy = new ExitPolicy(), ledgerFile = null, options = {}, free = {}, listed = false, label = null, log = () => {} }) {
     this.free = { ...FREE_DEFAULTS, ...free, invites: new Set((free.invites ?? []).map(k => String(k).toLowerCase())) };
     if (!FREE_ACCESS.includes(this.free.access)) throw new Error(`free.access must be one of ${FREE_ACCESS.join(', ')}.`);
     const paid = Object.keys(prices ?? {}).length > 0;
@@ -80,6 +81,9 @@ export class Exit {
     if (!paid && this.free.access === 'off') throw new Error('An exit needs prices, or free access (free.access invite or open).');
     this.dht = dht;
     this.keyPair = keyPair;
+    this.listed = listed === true;  // announce this exit in the public directory (opt-in)
+    this.label = typeof label === 'string' && label.trim() ? label.trim().slice(0, LABEL_MAX) : null;
+    this.listing = null;
     this.rail = rail;
     this.checkRail = checkRail;
     this.operator = operator;
@@ -119,6 +123,7 @@ export class Exit {
     this.server = this.dht.createServer({ shareLocalAddress: this.opts.shareLocalAddress === true, firewall: remotePublicKey => this.#firewall(remotePublicKey) }, socket => this.#onConnection(socket));
     await this.server.listen(this.keyPair);
     this.refreshSelf();
+    if (this.listed) this.listing = new Listing({ dht: this.dht, keyPair: this.keyPair, topic: directoryTopic(prefixOf(this.operator)), log: this.log }).start();
     const every = (ms, fn) => { const t = setInterval(fn, ms); t.unref?.(); this.timers.push(t); };
     if (this.rail) every(this.opts.epochRefreshMs, () => this.refreshEpoch().catch(err => this.log(`epoch: ${err.message}`)));
     every(this.opts.selfRefreshMs, () => this.refreshSelf());
@@ -128,6 +133,7 @@ export class Exit {
 
   async close() {
     this.closed = true;
+    if (this.listing) await this.listing.stop();
     for (const t of this.timers) clearInterval(t);
     this.timers = [];
     for (const u of this.unsub.values()) for (const t of u.reserved) clearTimeout(t);
@@ -240,10 +246,10 @@ export class Exit {
     const now = this.currentEpoch();
     if (now === null || !this.#epochFresh()) {
       // Free access needs no chain: answer with the free terms only (no prices, no quotes).
-      if (freeTerms) return { ok: true, v: 2, operator: this.operator, prices: {}, fee: { bps: 0, recipient: null }, epochSeconds: EPOCH_SECONDS, epoch: null, quotes: {}, free: freeTerms };
+      if (freeTerms) return { ok: true, v: 2, operator: this.operator, prices: {}, fee: { bps: 0, recipient: null }, epochSeconds: EPOCH_SECONDS, epoch: null, quotes: {}, free: freeTerms, ...(this.label && { label: this.label }) };
       return { ok: false, code: 'not_ready', error: 'The exit cannot read the chain epoch right now. Try again shortly.' };
     }
-    const fr = feeRecipientFor(this.operator, this.recipients);
+    const fr = FEE_BPS > 0n ? feeRecipientFor(this.operator, this.recipients) : null; // 0.4+: no platform fee
     const bps = fr ? Number(FEE_BPS) : 0;
     const net = prefixOf(this.operator);
     const exp = (now + BigInt(QUOTE_TTL_EPOCHS)).toString();
@@ -256,7 +262,7 @@ export class Exit {
     }
     return {
       ok: true, v: 2, operator: this.operator, prices: { ...this.prices }, fee: { bps, recipient: fr },
-      epochSeconds: EPOCH_SECONDS, epoch: now.toString(), quotes, ...(freeTerms && { free: freeTerms }),
+      epochSeconds: EPOCH_SECONDS, epoch: now.toString(), quotes, ...(freeTerms && { free: freeTerms }), ...(this.label && { label: this.label }),
     };
   }
 

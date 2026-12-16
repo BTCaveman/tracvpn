@@ -9,9 +9,9 @@ import { writeJsonPrivate } from './store.mjs';
 const controlFile = data => join(data, 'control.json');
 
 export const METHODS = {
-  read: ['status', 'doctor', 'exits', 'exitInfo', 'quote', 'plans', 'refundQuote', 'panel'],
+  read: ['status', 'doctor', 'exits', 'exitInfo', 'quote', 'plans', 'refundQuote', 'panel', 'tipQuote', 'tips', 'directory'],
   write: ['connect', 'disconnect', 'saveExit', 'recover'],
-  money: ['buy', 'renew', 'refund'],
+  money: ['buy', 'renew', 'refund', 'tip'],
 };
 const ALLOWED = new Set(Object.values(METHODS).flat());
 

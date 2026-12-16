@@ -83,14 +83,14 @@ test('pay, activate, tunnel 2 MB through SOCKS intact, money lands exactly', asy
   const { msb, exit, echo, newDevice, buy, client, operator } = await setup(t);
   const laptop = newDevice();
   const { lockId, secret, proof } = await buy('day', [laptop]);
-  assert.equal(msb.bal(client.address), units('100') - units('1.605'));
+  assert.equal(msb.bal(client.address), units('100') - units('1.53'));
 
   const res = await laptop.subscribe({ lockId, secret, ...proof });
   assert.equal(res.ok, true, res.error);
   assert.equal(res.plan, 'day');
   assert.equal(res.cutoffEpoch, '1483');
   assert.equal(msb.bal(operator.address), units('1.5'));
-  assert.equal(msb.bal(feeTo), units('0.075'));
+  assert.equal(msb.bal(feeTo), 0n, 'TracVPN takes no fee on plans');
 
   const proxy = await laptop.listenSocks({ port: 0 });
   const { socket, rep, rest } = await socksConnect(proxy.address().port, '127.0.0.1', echo.port);

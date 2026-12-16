@@ -1,4 +1,7 @@
-// Platform fee: 5% of every plan price, added on top by the client.
+// Platform fee. Since 0.4.0 TracVPN takes no fee on plans (FEE_BPS 0): the platform is supported by tips only
+// (tracvpn tip --platform). Exits from 0.3 still quote the old 5% (LEGACY_FEE_BPS) to the published recipient, and the
+// client still accepts that, so plans can be bought from exits that have not updated yet. The rest of this note
+// describes how a fee works when one is charged.
 //
 // It rides on Trac's native HTLC escrow: the lock carries the fee (`fa`) and its recipient (`fr`) next to the
 // operator's price (`am`). On claim the operator gets the full price and the fee goes to the recipient in the same
@@ -9,7 +12,8 @@
 
 import tracCrypto from 'trac-crypto-api';
 
-export const FEE_BPS = 500n; // basis points: 500 / 10,000 = 5%
+export const FEE_BPS = 0n;          // basis points charged by this release's exits: none
+export const LEGACY_FEE_BPS = 500n; // what 0.3 exits charge (5%); still accepted from them
 const BPS = 10_000n;
 
 // Fee recipient per Trac address prefix (one per network). Both are the same fee key: its trac1… address on mainnet
@@ -20,7 +24,7 @@ export const FEE_RECIPIENTS = Object.freeze({
   trac: 'trac16qdfd6327q8w2p38qk48nv5ksumpx47e2mqa72u8hm4lvsjau0gs5h25m7',
 });
 
-export const feePercent = () => `${Number(FEE_BPS) / 100}%`;
+export const feePercent = (bps = FEE_BPS) => `${Number(bps) / 100}%`;
 
 /** Network prefix of a Trac address ("trac", "testtrac"), or null. */
 export const prefixOf = address => /^([a-z]{1,16})1/.exec(address ?? '')?.[1] ?? null;
