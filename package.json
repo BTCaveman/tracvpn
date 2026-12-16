@@ -1,0 +1,35 @@
+{
+  "name": "vpn-tnk",
+  "version": "0.1.0",
+  "description": "VPN TNK: a peer-to-peer VPN on Trac Network. Day and month plans paid in TNK through native HTLC escrow, tunnels over HyperDHT. Community app, not made by Trac Systems.",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "b4a": "1.8.1",
+    "hyperdht": "6.29.6",
+    "sodium-native": "5.2.2",
+    "trac-crypto-api": "0.1.8",
+    "trac-msb": "https://codeload.github.com/Trac-Systems/main_settlement_bus/tar.gz/20d20a8",
+    "trac-wallet": "2.1.3"
+  },
+  "overrides": {
+    "@metamask/utils@11.12.1": {
+      "uuid": "11.1.1"
+    }
+  },
+  "bin": {
+    "vpntnk": "./bin/vpntnk.mjs"
+  },
+  "homepage": "https://github.com/BTCaveman/vpn-tnk",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/BTCaveman/vpn-tnk.git"
+  }
+}
