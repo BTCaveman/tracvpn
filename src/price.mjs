@@ -1,27 +1,28 @@
-// trac-kit 1.0.0 src/price.mjs sha256:b9eeadf633f03a14 (shared code: edit it in trac-kit, then run its sync.mjs)
+// trac-kit 1.0.0 src/price.mjs sha256:0f1d56eea6913c51 (shared code: edit it in trac-kit, then run its sync.mjs)
 // Dollar prices for TNK, read from the owner's own Gator node (intercom-gator) over its local API.
 //
-// Gator listens on 127.0.0.1 (port in {gator}/daemon.json, default 7420) and keeps an agent token in {gator}/api-token
-// (mode 0600). Before sending the token this client asks the listener to prove it holds the same token (an HMAC of a
-// fresh nonce and the port, Gator's own scheme), so a process squatting the port never receives it. Only GET
-// /api/v1/assets/TNK/price is called.
+// Gator listens on 127.0.0.1 (default port 7420). Its agent token reaches this app only if the owner gives it: the
+// AgentHub secret GATOR_API_TOKEN, which the owner sets in a terminal. This app never opens Gator's own files. Before
+// sending the token, this client asks the listener to prove it holds the same token (an HMAC of a fresh nonce and the
+// port, Gator's own scheme), so a process squatting the port never receives it. Only GET /api/v1/assets/TNK/price is
+// called.
 //
 // A price is used only when Gator marks it green (sources agree, fresh). Anything else, or no Gator, means "no dollar
 // price": amounts are then shown in TNK only, and anything priced in dollars is refused rather than guessed.
 // Test TNK has no dollar value, so testnet never gets a price.
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { readFileSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { join } from 'node:path';
 
 export const GATOR_DEFAULT_PORT = 7420;
 export const PRICE_MAX_AGE_MS = 15 * 60_000;
 const CACHE_MS = 60_000;
 const FAIL_CACHE_MS = 15_000;
 const TNK_DECIMALS = 18n;
-const NANO = 1_000_000_000n;
 
-export const gatorDir = () => process.env.GATOR_DATA || join(homedir(), '.intercom-gator');
+// The token is read once and removed from the environment, so processes this app starts never inherit it.
+const ENV_TOKEN = typeof process.env.GATOR_API_TOKEN === 'string' ? process.env.GATOR_API_TOKEN.trim() : '';
+delete process.env.GATOR_API_TOKEN;
+export const SETUP_HINT = 'To show dollar values, install Gator (the intercom-gator app) and give this app its agent token: '
+  + 'in a terminal, agent-hub secret set <app> GATOR_API_TOKEN, then restart the app.';
 
 /** Decimal string → integer scaled by 10^decimals (truncates extra digits). Throws on anything but a plain decimal. */
 function scaled(value, decimals) {
@@ -77,11 +78,12 @@ const serverProof = (token, kind, port, nonce) =>
 
 export class UsdPrice {
   /**
-   * network: 'mainnet' | 'testnet'. dir: Gator's data folder. enabled: false turns dollar prices off.
+   * network: 'mainnet' | 'testnet'. token: Gator's agent token (default: the GATOR_API_TOKEN secret). port: Gator's
+   * local port (default 7420). enabled: false turns dollar prices off.
    * Returns from get(): { ok, usd, at, trust, source: 'gator', reason? }; ok is true only for a fresh green price.
    */
-  constructor({ network, dir = gatorDir(), enabled = true, asset = 'TNK', fetchImpl = globalThis.fetch, now = Date.now, maxAgeMs = PRICE_MAX_AGE_MS } = {}) {
-    Object.assign(this, { network, dir, enabled, asset, fetchImpl, now, maxAgeMs, cached: null, pending: null });
+  constructor({ network, token = ENV_TOKEN, port = GATOR_DEFAULT_PORT, enabled = true, asset = 'TNK', fetchImpl = globalThis.fetch, now = Date.now, maxAgeMs = PRICE_MAX_AGE_MS } = {}) {
+    Object.assign(this, { network, token, port: Number(port) || GATOR_DEFAULT_PORT, enabled, asset, fetchImpl, now, maxAgeMs, cached: null, pending: null });
   }
 
   #none(reason) { return { ok: false, usd: null, at: null, trust: null, source: 'gator', reason }; }
@@ -99,15 +101,9 @@ export class UsdPrice {
   }
 
   async #fetch() {
-    let token, port = GATOR_DEFAULT_PORT;
-    try {
-      token = readFileSync(join(this.dir, 'api-token'), 'utf8').trim();
-      if (!token) throw new Error('empty');
-    } catch { return this.#none('Gator is not installed or has not started yet (no api-token).'); }
-    try {
-      const saved = JSON.parse(readFileSync(join(this.dir, 'daemon.json'), 'utf8'))?.port;
-      if (Number.isInteger(saved) && saved > 0 && saved < 65536) port = saved;
-    } catch {}
+    const token = this.token, port = this.port;
+    if (!token) return this.#none(`Gator is not set up for this app. ${SETUP_HINT}`);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return this.#none('usd.gatorPort is not a port number.');
     const base = `http://127.0.0.1:${port}`;
     try {
       const nonce = randomBytes(24).toString('base64url');
@@ -116,7 +112,7 @@ export class UsdPrice {
       const want = Buffer.from(serverProof(token, 'agent', port, nonce));
       const got = Buffer.from(typeof proof === 'string' ? proof : '');
       if (got.length !== want.length || !timingSafeEqual(got, want)) return this.#none(`The process on 127.0.0.1:${port} is not your Gator node; no token was sent.`);
-    } catch { return this.#none('Gator is not running.'); }
+    } catch { return this.#none(`Gator is not running on 127.0.0.1:${port}.`); }
     let body;
     try {
       const res = await this.fetchImpl(`${base}/api/v1/assets/${encodeURIComponent(this.asset)}/price`, {

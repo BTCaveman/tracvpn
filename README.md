@@ -201,9 +201,16 @@ TNK's value moves, so TracVPN shows dollar values next to TNK in quotes, tips an
 plans in dollars.
 
 - The price comes from **your own [Gator](https://github.com/Trac-Systems/intercom-gator) node** (the
-  `intercom-gator` app) on this computer, over its local API. TracVPN reads Gator's agent token
-  (`~/.intercom-gator/api-token`) and port, checks that the listener proves it holds the same token before sending
-  it, and only asks for the TNK price.
+  `intercom-gator` app) on this computer, over its local API. Before sending Gator's token, TracVPN checks that the
+  listener proves it holds the same token, and it only asks for the TNK price.
+- **Setup (once, optional):** install Gator from AgentHub, then give TracVPN its agent token yourself, in a terminal:
+  `agent-hub secret set tracvpn GATOR_API_TOKEN` (the value is the `api-token` file in Gator's data folder), and
+  restart TracVPN. TracVPN never opens Gator's files; it only has what you give it. The token also lets TracVPN read
+  other Gator data and manage Gator's watchlists and alerts, though TracVPN only asks for the TNK price. `usd.gatorPort`
+  sets Gator's port if it is not 7420.
+- Without Gator, or without the token, everything works in TNK; dollar amounts are refused with the reason.
+  Outside AgentHub, set the `GATOR_API_TOKEN` environment variable instead.
+- An exit that prices plans in dollars needs Gator; its customers do not (they pay the TNK in the signed quote).
 - It is used **only when Gator marks it confirmed** (green). Otherwise TracVPN shows TNK only and refuses amounts
   given in dollars rather than guess. Test TNK has no dollar value, so this is mainnet only. `tracvpn config
   usd.source off` turns it off.

@@ -1,4 +1,4 @@
-// trac-kit 1.0.0 test/price-spend.test.mjs sha256:02a3a619a6f3bf27 (shared code: edit it in trac-kit, then run its sync.mjs)
+// trac-kit 1.0.0 test/price-spend.test.mjs sha256:d93aaaf216de8d96 (shared code: edit it in trac-kit, then run its sync.mjs)
 // Dollar prices from Gator and agent spending limits (shared code; this test is copied into each app that uses it).
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -32,32 +32,30 @@ async function fakeGator(t, { token = 'tok', proofToken = token, price = {} } = 
   });
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   t.after(() => new Promise(r => server.close(r)));
-  const dir = temp(t);
-  writeFileSync(join(dir, 'api-token'), token);
-  writeFileSync(join(dir, 'daemon.json'), JSON.stringify({ port: server.address().port }));
-  return { dir, seen };
+  return { opts: { token, port: server.address().port }, seen };
 }
 
 test('a fresh green Gator price is used; red, stale, testnet and no Gator are not', async t => {
   const g = await fakeGator(t);
-  const p = await new UsdPrice({ network: 'mainnet', dir: g.dir }).get();
+  const p = await new UsdPrice({ network: 'mainnet', ...g.opts }).get();
   assert.equal(p.ok, true);
   assert.equal(p.usd, 0.1);
 
-  const red = await new UsdPrice({ network: 'mainnet', dir: (await fakeGator(t, { price: { trust: 'red' } })).dir }).get();
+  const red = await new UsdPrice({ network: 'mainnet', ...(await fakeGator(t, { price: { trust: 'red' } })).opts }).get();
   assert.equal(red.ok, false);
   assert.match(red.reason, /not confirmed/);
-  const stale = await new UsdPrice({ network: 'mainnet', dir: (await fakeGator(t, { price: { at: Date.now() - 3600_000 } })).dir }).get();
+  const stale = await new UsdPrice({ network: 'mainnet', ...(await fakeGator(t, { price: { at: Date.now() - 3600_000 } })).opts }).get();
   assert.equal(stale.ok, false);
   assert.match(stale.reason, /stale/);
-  assert.equal((await new UsdPrice({ network: 'testnet', dir: g.dir }).get()).ok, false);
-  assert.match((await new UsdPrice({ network: 'mainnet', dir: temp(t) }).get()).reason, /not installed/);
-  assert.match((await new UsdPrice({ network: 'mainnet', dir: g.dir, enabled: false }).get()).reason, /off/);
+  assert.equal((await new UsdPrice({ network: 'testnet', ...g.opts }).get()).ok, false);
+  assert.match((await new UsdPrice({ network: 'mainnet', token: '' }).get()).reason, /not set up.*GATOR_API_TOKEN/);
+  assert.match((await new UsdPrice({ network: 'mainnet', token: 'x', port: 1 }).get()).reason, /not running/);
+  assert.match((await new UsdPrice({ network: 'mainnet', ...g.opts, enabled: false }).get()).reason, /off/);
 });
 
 test('the Gator token is never sent to a listener that cannot prove it holds it', async t => {
   const g = await fakeGator(t, { token: 'real', proofToken: 'impostor' });
-  const p = await new UsdPrice({ network: 'mainnet', dir: g.dir }).get();
+  const p = await new UsdPrice({ network: 'mainnet', ...g.opts }).get();
   assert.equal(p.ok, false);
   assert.match(p.reason, /not your Gator/);
   assert.ok(g.seen.every(r => r.auth === null), 'no request carried the token');
@@ -66,7 +64,7 @@ test('the Gator token is never sent to a listener that cannot prove it holds it'
 test('prices are cached for a minute', async t => {
   const g = await fakeGator(t);
   let now = 1_000_000;
-  const price = new UsdPrice({ network: 'mainnet', dir: g.dir, now: () => now, maxAgeMs: Infinity });
+  const price = new UsdPrice({ network: 'mainnet', ...g.opts, now: () => now, maxAgeMs: Infinity });
   await price.get(); await price.get();
   assert.equal(g.seen.filter(r => r.path.endsWith('/price')).length, 1);
   now += 61_000;

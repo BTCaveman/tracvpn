@@ -77,9 +77,10 @@ export const DEFAULT_CONFIG = Object.freeze({
   // (it relays transfers; no HTLC needed), rpcUrl on testnet. maxTnk null = 5 on mainnet, 10 on testnet, per tip.
   tips: { rpcUrl: null, maxTnk: null },
   // Dollar values: "gator" reads TNK/USD from your own Gator node (the intercom-gator app) and uses it only when Gator
-  // confirms it (green); "off" shows TNK only. Exits can price plans in dollars (exit.pricesUsd.day/month): each quote
+  // confirms it (green); "off" shows TNK only. Gator's agent token comes only from the GATOR_API_TOKEN secret (set by
+  // you: agent-hub secret set tracvpn GATOR_API_TOKEN, or the environment); gatorPort is Gator's local port. Exits can price plans in dollars (exit.pricesUsd.day/month): each quote
   // then fixes the TNK amount at that moment. Test TNK has no dollar value, so testnet has none.
-  usd: { source: 'gator', gatorData: null },
+  usd: { source: 'gator', gatorPort: 7420 },
   // Agent spending limits: the most TNK agents (MCP tools) may send in a rolling day and week, in total and per agent
   // (agents.<name>). null = no limit. Defaults: 10 a day and 30 a week on mainnet, none on testnet.
   agentSpend: {},
@@ -126,6 +127,7 @@ export const SETTERS = {
   'exit.pricesUsd.day': usdAmount,
   'exit.pricesUsd.month': usdAmount,
   'usd.source': v => { if (v !== 'gator' && v !== 'off') throw new Error('usd.source is gator or off.'); return v; },
+  'usd.gatorPort': v => { if (!/^\d{1,5}$/.test(String(v)) || Number(v) < 1 || Number(v) > 65535) throw new Error('usd.gatorPort is a port number (Gator\'s default is 7420).'); return Number(v); },
   'agentSpend.dailyTnk': spendCap,
   'agentSpend.weeklyTnk': spendCap,
   'agentSpend.dailyUsd': spendCap,

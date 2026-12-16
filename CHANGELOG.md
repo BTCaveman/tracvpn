@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.1
+
+- Dollar prices: Gator's agent token now comes only from the `GATOR_API_TOKEN` secret you set
+  (`agent-hub secret set tracvpn GATOR_API_TOKEN`); TracVPN no longer opens Gator's files, which AgentHub does not
+  allow. `usd.gatorPort` sets Gator's port (default 7420). Without the token, amounts are in TNK only.
+
 ## 0.5.0
 
 Dollar values

@@ -2,7 +2,7 @@
   "spec": 1,
   "id": "tracvpn",
   "name": "TracVPN",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Peer-to-peer VPN on Trac: buy day or monthly plans from exit operators with TNK hash-lock escrow, browse via a local SOCKS5 proxy.",
   "toolPrefix": "vpn",
   "license": "MIT",
@@ -10,7 +10,7 @@
   "source": {
     "type": "github",
     "repo": "BTCaveman/tracvpn",
-    "tag": "v0.5.0",
+    "tag": "v0.5.1",
     "sha256": "TO_BE_FILLED_BY_REGISTRY_BUILD"
   },
   "runtime": {
@@ -152,6 +152,12 @@
       "label": "Wallet password",
       "required": false,
       "help": "Optional but recommended: encrypts the Trac wallet file. Set it before the first start; it cannot be added to an existing wallet."
+    },
+    {
+      "env": "GATOR_API_TOKEN",
+      "label": "Gator access (dollar prices)",
+      "required": false,
+      "help": "Optional. Shows dollar values next to TNK, from your own Gator node (the intercom-gator app). Set it to Gator's agent token (the api-token file in Gator's data folder), then restart. Without it, amounts are in TNK only."
     }
   ],
   "permissions": {
@@ -183,10 +189,7 @@
       "vpn_refund",
       "vpn_tip"
     ],
-    "files": [
-      "~/.intercom-gator/api-token",
-      "~/.intercom-gator/daemon.json"
-    ],
+    "files": [],
     "processes": [],
     "installScripts": [
       "trac-msb",

@@ -90,9 +90,9 @@ export class App {
   usdSource(network = this.config().network) {
     if (this.usdOverride) return this.usdOverride;
     const c = this.config();
-    const key = `${network}|${c.usd?.source}|${c.usd?.gatorData ?? ''}`;
+    const key = `${network}|${c.usd?.source}|${c.usd?.gatorPort ?? ''}`;
     if (!this.usdSources.has(key)) {
-      this.usdSources.set(key, new UsdPrice({ network, enabled: c.usd?.source !== 'off', ...(c.usd?.gatorData && { dir: c.usd.gatorData }) }));
+      this.usdSources.set(key, new UsdPrice({ network, enabled: c.usd?.source !== 'off', port: Number(c.usd?.gatorPort) || undefined }));
     }
     return this.usdSources.get(key);
   }
@@ -100,7 +100,7 @@ export class App {
   /** The TNK/USD price TracVPN uses: from your Gator node, confirmed (green) only. */
   async usd() {
     const p = await this.usdSource().get();
-    return { ok: p.ok, usdPerTnk: p.ok ? p.usd : null, trust: p.trust, at: p.at ? new Date(p.at).toISOString() : null, source: p.source, ...(p.reason && { reason: p.reason }) };
+    return { ok: p.ok, usdPerTnk: p.ok ? p.usd : null, trust: p.trust, at: p.at ? new Date(p.at).toISOString() : null, source: p.source, ...(p.reason && { reason: p.reason.replace('<app>', 'tracvpn') }) };
   }
 
   /** Dollar labels ("$1.23") for TNK fields, at a confirmed price only. */
