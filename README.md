@@ -246,6 +246,28 @@ wallet, so this "deposit" is refundable by nature. It filters out throwaway spam
   deposit is a cost to fake, not proof of honesty.
 - An exit with a separate `exit.payoutAddress` cannot sign for it, so it shows no deposit.
 
+## Dashboard
+
+TracVPN has a dashboard page for you, served on this computer only (127.0.0.1, port 47331). In AgentHub open it from
+TracVPN's Dashboard tab; otherwise run `tracvpn open` while TracVPN is running and open the one-time link it prints
+within a minute.
+
+- **Connection:** whether you are connected, in words and an icon, with Connect and Disconnect, the proxy address to
+  copy, time left, and "Check my IP" (what websites see). Setup problems are listed with their fixes.
+- **Find exits:** listed exits with their prices, free access and deposits; filter and sort them, or paste an exit
+  key. Each exit's page connects to free access, buys a plan, saves the exit by name, or tips its operator.
+- **Plans:** state, time left and each paid part; connect, renew, refund unused parts, or check purchases that were
+  cut off.
+- **Tips** you sent, and a tip for TracVPN. **Set up apps:** step-by-step proxy setup for Firefox, Chrome-based
+  browsers, macOS and the terminal.
+- **Settings:** proxy port, minimum deposit filter and dollar values. The network, chain node, plan and agent
+  spending limits and the exit stay at the command line, where their warnings are.
+
+Every payment shows one review screen with every line (price, fees, total, schedule, refund rules), then asks you to
+type the total; TracVPN checks it against what the payment would move at that moment. Payments you make in the
+dashboard do not count against the agent spending limits. The page holds no data of its own: every call needs the
+session from the sign-in link, which is never a cookie. `tracvpn config dashboard.port off` turns the dashboard off.
+
 ## Use with AgentHub
 
 TracVPN is packaged for AgentHub (`agenthub.json`). AgentHub runs `tracvpn start` as a background service, and agents

@@ -2,8 +2,6 @@
 // tracvpn: peer-to-peer VPN on Trac. Plans are paid in TNK through native HTLC escrow; traffic runs over HyperDHT.
 import { parseArgs } from 'node:util';
 import { resolve } from 'node:path';
-import net from 'node:net';
-import tls from 'node:tls';
 import { randomBytes } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 
@@ -26,6 +24,7 @@ const { units, tnk } = await import('../src/units.mjs');
 const { clean } = await import('../src/text.mjs');
 const { interactive, confirm, secret } = await import('../src/prompt.mjs');
 const { isRunning, callControl, readControl, serveControl } = await import('../src/control.mjs');
+const { exitIp } = await import('../src/ipcheck.mjs');
 const { existsSync } = await import('node:fs');
 const { join } = await import('node:path');
 
@@ -50,6 +49,7 @@ const COMMANDS = {
   spend: { usage: 'tracvpn spend', about: 'agent spending limits and what agents sent in the last day and week' },
   refund: { usage: 'tracvpn refund [<planId|lockId|all>] [--yes]', about: 'take back locks no exit activated (shows the amount first)', opts: ['yes'] },
   exit: { usage: 'tracvpn exit', about: 'run an exit node (needs exit.enabled true, and a price or free access)' },
+  open: { usage: 'tracvpn open', about: 'a one-time sign-in link for the dashboard (TracVPN must be running)' },
   start: { usage: 'tracvpn start [--data <dir>]', about: 'run TracVPN as a background service for AgentHub (control API, proxy, exit)' },
   stop: { usage: 'tracvpn stop', about: 'stop the running service' },
   health: { usage: 'tracvpn health', about: 'exit 0 when the service is running' },
@@ -559,21 +559,33 @@ const commands = {
     const daemon = new VpnDaemon({ app, features, appApi, log: m => console.log(m) });
     await daemon.start();
     let stopping = false;
-    let control;
+    let control, dashboard;
     const shutdown = async () => {
       if (stopping) return;
       stopping = true;
       console.log('Stopping TracVPN…');
       setTimeout(() => process.exit(0), 8000).unref();
+      await dashboard?.close().catch(() => {});
       await control?.close().catch(() => {});
       await daemon.stop().catch(() => {});
       process.exit(0);
     };
+    const port = loadConfig(data).dashboard?.port;
+    if (port !== 'off' && port !== false) {
+      try {
+        const { serveDashboard } = await import('../src/dashboard.mjs');
+        const { dashboardApi } = await import('../src/dashboard-api.mjs');
+        const { fileURLToPath } = await import('node:url');
+        dashboard = await serveDashboard({ data, port: Number(port) || 0, uiDir: fileURLToPath(new URL('../ui', import.meta.url)),
+          api: dashboardApi(daemon), info: { name: 'TracVPN', version: VERSION } });
+        daemon.dashboardTicket = () => dashboard.ticket();
+      } catch (err) { console.log(`Dashboard not started: ${err.message}`); }
+    }
     control = await serveControl(daemon, { data, onShutdown: shutdown });
     process.on('SIGINT', shutdown);
     process.on('SIGTERM', shutdown);
     const s = await app.status();
-    console.log(`TracVPN ${VERSION} running on ${s.network}${s.real ? ' (REAL TNK)' : ''}. Address ${s.address}. Chain ${s.rpc.ok ? `epoch ${s.rpc.epoch}` : 'not connected (run tracvpn doctor)'}.`);
+    console.log(`TracVPN ${VERSION} running on ${s.network}${s.real ? ' (REAL TNK)' : ''}. Address ${s.address}. Chain ${s.rpc.ok ? `epoch ${s.rpc.epoch}` : 'not connected (run tracvpn doctor)'}.${dashboard ? ` Dashboard on 127.0.0.1:${dashboard.port} (open it with: tracvpn open).` : ''}`);
     await new Promise(() => {}); // run until shutdown
   },
 
@@ -587,6 +599,14 @@ const commands = {
     const stopped = !alive();
     emit(() => out(stopped ? 'Stopped.' : 'Still running.'), { stopped });
     if (!stopped) process.exitCode = EXIT.error;
+  },
+
+  async open() {
+    // One-time owner sign-in link for the dashboard (AgentHub runs this: manifest dashboard.ticket).
+    const data = dataDir();
+    if (!(await isRunning(data))) throw new Error('TracVPN is not running. Start it first (tracvpn start, or from AgentHub).');
+    const r = await callControl(data, 'dashboardTicket', {}, { timeoutMs: 5000 });
+    emit(() => out(`Open within ${r.expiresIn} s (one use): ${r.url}`), r);
   },
 
   async health() {
@@ -670,57 +690,6 @@ function sessionLine(e) {
   return `Note: ${e.error ?? e.type}`;
 }
 
-// The address websites see: an HTTPS request to api.ipify.org through the local SOCKS proxy.
-function exitIp(port, auth) {
-  return new Promise((resolveIp, reject) => {
-    const s = net.connect(port, '127.0.0.1');
-    const fail = err => { s.destroy(); reject(new Error(`Could not check through the proxy on port ${port}: ${err.message ?? err}. Is "tracvpn connect" running?`)); };
-    s.setTimeout(30_000, () => fail(new Error('timed out')));
-    s.on('error', fail);
-    let buf = Buffer.alloc(0);
-    let stage = 0;
-    const host = Buffer.from('api.ipify.org');
-    s.on('connect', () => s.write(Buffer.from(auth ? [5, 1, 2] : [5, 1, 0])));
-    const onData = chunk => {
-      buf = Buffer.concat([buf, chunk]);
-      if (stage === 0 && buf.length >= 2) {
-        if (buf[0] !== 5 || buf[1] === 0xff) return fail(new Error('the proxy refused (try --auth)'));
-        buf = buf.subarray(2);
-        if (buf.length === 0 && auth) {
-          const u = Buffer.from(auth.user), p = Buffer.from(auth.pass);
-          s.write(Buffer.concat([Buffer.from([1, u.length]), u, Buffer.from([p.length]), p]));
-          stage = 1;
-          return;
-        }
-        stage = 2;
-        sendConnect();
-      } else if (stage === 1 && buf.length >= 2) {
-        if (buf[1] !== 0) return fail(new Error('wrong proxy username or password'));
-        buf = buf.subarray(2);
-        stage = 2;
-        sendConnect();
-      } else if (stage === 3 && buf.length >= 10) {
-        if (buf[1] !== 0) return fail(new Error(`the exit could not connect (SOCKS code ${buf[1]})`));
-        s.removeListener('data', onData);
-        s.setTimeout(0);
-        const t = tls.connect({ socket: s, servername: 'api.ipify.org' }, () => t.write('GET / HTTP/1.1\r\nHost: api.ipify.org\r\nConnection: close\r\nUser-Agent: tracvpn-check\r\n\r\n'));
-        let body = '';
-        t.setEncoding('utf8');
-        t.on('data', d => { body += d; if (body.length > 65536) t.destroy(); });
-        t.on('error', fail);
-        t.on('end', () => {
-          const ip = (body.split('\r\n\r\n')[1] ?? '').split(/\s+/).find(x => net.isIP(x));
-          if (ip) resolveIp(ip); else fail(new Error('unexpected answer'));
-        });
-      }
-    };
-    const sendConnect = () => {
-      stage = 3;
-      s.write(Buffer.concat([Buffer.from([5, 1, 0, 3, host.length]), host, Buffer.from([1, 187])]));
-    };
-    s.on('data', onData);
-  });
-}
 
 function suggest(word, list) {
   const dist = (a, b) => {

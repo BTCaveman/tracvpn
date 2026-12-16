@@ -5,6 +5,7 @@ import { App, AppError } from './app.mjs';
 import { PlanSession } from './session.mjs';
 import { saveExit } from './store.mjs';
 import { clean } from './text.mjs';
+import { exitIp } from './ipcheck.mjs';
 
 const RENEW_ALERT_EPOCHS = 60; // ~3 h before a plan ends
 
@@ -61,6 +62,12 @@ export class VpnDaemon {
   refundQuote({ target = 'all' } = {}) { return this.app.refundQuote(target); }
   tipQuote({ exit, to = 'operator', amount, amountUsd }) { return this.app.tipQuote({ exitKey: exit, to, amount, amountUsd }); }
   usd() { return this.app.usd(); }
+
+  /** The IP address websites see through the running proxy (an HTTPS request to api.ipify.org through it). */
+  async checkIp() {
+    if (!this.session) throw new AppError('not_connected', 'The proxy is off. Connect first.');
+    return { ip: await exitIp(this.session.port, null), port: this.session.port, checkedAt: new Date().toISOString() };
+  }
   agentSpend() { return this.app.agentSpend(); }
 
   /**

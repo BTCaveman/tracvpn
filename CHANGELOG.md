@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.0
+
+- **Dashboard:** a page for you on 127.0.0.1 (AgentHub's Dashboard tab, or `tracvpn open`): connection status with
+  Connect, Disconnect and Check my IP; Find exits with filters, sorting, deposits and exit pages; Plans with parts,
+  renewals and refunds; Tips; Set up apps (Firefox, Chrome-based browsers, macOS, terminal); Settings. Payments use
+  one review screen and the total typed back, and are not counted as agent spending. Same sign-in and security model
+  as Gib Job's and Agent Credit's dashboards (shared code from trac-kit).
+- `tracvpn open` prints the one-time sign-in link; `dashboard.port` sets the port (default 47331, `off` turns it off).
+- The control API can check what websites see through the running proxy (`checkIp`; the dashboard uses it).
+
 ## 0.5.1
 
 - Dollar prices: Gator's agent token now comes only from the `GATOR_API_TOKEN` secret you set

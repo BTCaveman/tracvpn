@@ -87,6 +87,8 @@ export const DEFAULT_CONFIG = Object.freeze({
   // Directory: minBondTnk hides listed exits whose operator does not hold at least this much TNK at the payout address
   // they signed for (a refundable deposit: it never leaves their wallet). null shows every listed exit.
   directory: { minBondTnk: null },
+  // Owner dashboard on 127.0.0.1 (AgentHub's Dashboard tab, or: tracvpn open). "off" turns it off; 0 picks a free port.
+  dashboard: { port: 47331 },
 });
 
 const bool = name => v => { if (v !== 'true' && v !== 'false') throw new Error(`${name} must be true or false.`); return v === 'true'; };
@@ -126,6 +128,7 @@ export const SETTERS = {
   'exit.prices.month': v => price(v),
   'exit.pricesUsd.day': usdAmount,
   'exit.pricesUsd.month': usdAmount,
+  'dashboard.port': v => { if (v === 'off') return 'off'; if (!/^\d{1,5}$/.test(String(v)) || Number(v) > 65535 || (Number(v) !== 0 && Number(v) < 1024)) throw new Error('dashboard.port is a port 1024-65535, 0 (any free port) or off.'); return Number(v); },
   'usd.source': v => { if (v !== 'gator' && v !== 'off') throw new Error('usd.source is gator or off.'); return v; },
   'usd.gatorPort': v => { if (!/^\d{1,5}$/.test(String(v)) || Number(v) < 1 || Number(v) > 65535) throw new Error('usd.gatorPort is a port number (Gator\'s default is 7420).'); return Number(v); },
   'agentSpend.dailyTnk': spendCap,
@@ -206,6 +209,7 @@ export function loadConfig(home = dataDir()) {
     usd: { ...DEFAULT_CONFIG.usd, ...(c.usd ?? {}) },
     agentSpend: { ...(c.agentSpend ?? {}), agents: { ...(c.agentSpend?.agents ?? {}) } },
     directory: { ...DEFAULT_CONFIG.directory, ...(c.directory ?? {}) },
+    dashboard: { ...DEFAULT_CONFIG.dashboard, ...(c.dashboard ?? {}) },
     saved: { ...(c.saved ?? {}) },
   };
 }
