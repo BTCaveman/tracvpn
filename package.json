@@ -1,6 +1,6 @@
 {
   "name": "tracvpn",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "TracVPN: a peer-to-peer VPN on Trac Network. Day and month plans paid in TNK through native HTLC escrow, tunnels over HyperDHT. Community app, not made by Trac Systems.",
   "private": true,
   "type": "module",

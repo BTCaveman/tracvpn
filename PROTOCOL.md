@@ -20,13 +20,19 @@ reference (`src/exit.mjs`, `src/client.mjs`, `src/quote.mjs`, `src/subscription.
 
 | op | request | answer |
 |---|---|---|
-| `info` | `{ op: "info" }` | `{ ok, v: 2, operator, prices, fee: { bps, recipient }, epochSeconds, epoch, quotes, free?, label? }` |
+| `info` | `{ op: "info" }` | `{ ok, v: 2, operator, prices, fee: { bps, recipient }, epochSeconds, epoch, quotes, free?, label?, pricesUsd?, bond? }` |
 | `free` | `{ op: "free" }` | admits this device key for `free.sessionMinutes` if access is `open`, or `invite` and the key is invited |
 | `subscribe` | `{ op: "subscribe", lockId, secret?, devices, salt }` | activates a PENDING tranche (with its secret), or joins a CLAIMED one |
 | `connect` | `{ op: "connect", host, port }` | then raw bytes both ways: one TCP flow, only for an admitted device |
 
 - `free` is `{ access: "open"|"invite", sessionMinutes?, dailyBytes? }`.
 - `label` (since 0.4) is the operator's own text, at most 40 characters. It is shown, never trusted.
+- `pricesUsd` (since 0.5): `{ day?, month? }` in US dollars ("3.50"), for plans the exit prices in dollars. `prices`
+  and the signed `quotes` are always in TNK: the exit converts at its confirmed price when it answers. Shown, never
+  trusted; the client pays only what the signed quote says.
+- `bond` (since 0.5): `{ address, sig }`, an ed25519 signature by `address`'s Trac key over
+  `"tracvpn/bond/v1\n<exit key hex>\n<address>"`. Valid only when `address` equals `operator`. Clients show the TNK
+  held at that address and may hide exits below a minimum (see §6).
 - An exit with no working chain answers `info` with free terms only (no prices, no quotes).
 
 ## 3. Quotes
@@ -89,6 +95,9 @@ Each tranche is one native Trac HTLC lock. Its MSB-signed metadata binds everyth
 - A client looks the topic up and sends each key an `info` request (§2). Only exits that answer, with valid terms,
   for the client's network, are shown.
 - A listing is only a key. Everything shown about it comes from the exit and is checked like any `info` answer.
+- Deposits (since 0.5): for an exit whose `info` carries a valid `bond`, the client reads the TNK held at `operator`
+  from a Trac RPC and shows it. With `directory.minBondTnk` set, it hides exits holding less, or with no valid bond.
+  Nothing is locked: the deposit stays in the operator's wallet.
 
 ## 7. Tips (since 0.4)
 

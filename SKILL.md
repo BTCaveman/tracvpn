@@ -46,6 +46,11 @@ Arguments are checked against each tool's schema; unknown or malformed ones are 
 
 ## Rules for money tools
 
+0. Agents have spending limits (`vpn_spend`): buys, renewals and tips over them are refused before anything is sent.
+   Never try to get around one (no splitting payments, no other route); tell the user, who alone can raise it. When
+   the user names a dollar amount, use `amountUsd` for tips; if `vpn_usd` has no confirmed price, say so and ask for
+   TNK instead of estimating.
+
 1. **Before `vpn_buy`**, call `vpn_quote` and show the user every line: the exit's price, any platform fee
    (`platformFeeTnk`, 0 on current exits), the network fees, the **total** (`totalTnk`), the payment schedule (for a month, the four weeks), the refund rules
    (including "activated parts are not refundable"), their balance, and the exit key. Then ask. Pass the total they

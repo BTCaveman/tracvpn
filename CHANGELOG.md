@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.5.0
+
+Dollar values
+- Dollar values next to TNK in quotes, tips and the directory, from your own Gator node (the intercom-gator app),
+  used only when Gator confirms the price (green). Never on testnet. `usd.source off` turns it off.
+- Exits can price plans in dollars (`exit.pricesUsd.day|month`): each quote fixes the TNK amount at that moment. Without
+  a confirmed price a dollar-priced plan is not offered.
+- `vpn_tip_quote` takes `amountUsd`. New `vpn_usd`.
+
+Agent spending limits
+- MCP money tools, and the CLI outside a terminal, run within rolling daily and weekly limits, in total and per agent
+  (default 10 and 30 TNK on mainnet; none on testnet). `tracvpn spend`, `vpn_spend`, `agentSpend.*` settings.
+
+Directory deposits
+- Listed exits sign their payout address over their exit key; the directory shows the TNK held there (`bondTnk`).
+  `directory.minBondTnk` hides exits holding less. Off by default.
+
 ## 0.4.0
 
 No platform fee

@@ -47,6 +47,7 @@ const COMMANDS = {
   plans: { usage: 'tracvpn plans [--recover | --complete <planId> | share <planId> | add <token>]', about: 'your plans, their state and time left', opts: ['recover', 'complete'] },
   tip: { usage: 'tracvpn tip <exit> <TNK> | tracvpn tip --platform <TNK> [--yes]', about: 'tip an exit\'s operator, or TracVPN itself (shows the total first; asks before sending)', opts: ['platform', 'yes'] },
   tips: { usage: 'tracvpn tips', about: 'tips you sent and whether they confirmed' },
+  spend: { usage: 'tracvpn spend', about: 'agent spending limits and what agents sent in the last day and week' },
   refund: { usage: 'tracvpn refund [<planId|lockId|all>] [--yes]', about: 'take back locks no exit activated (shows the amount first)', opts: ['yes'] },
   exit: { usage: 'tracvpn exit', about: 'run an exit node (needs exit.enabled true, and a price or free access)' },
   start: { usage: 'tracvpn start [--data <dir>]', about: 'run TracVPN as a background service for AgentHub (control API, proxy, exit)' },
@@ -281,9 +282,10 @@ const commands = {
       for (const x of r.exits) {
         const terms = [x.free ? (x.free.access === 'open' ? 'free for anyone' : 'free by invitation') : null,
           ...Object.entries(x.prices).map(([p, v]) => `${p} ${v} TNK`)].filter(Boolean).join(', ') || 'no plans right now';
-        out(`  ${(x.label ?? '(no label)').padEnd(22)} ${terms}`);
-        out(`  ${''.padEnd(22)} ${x.exitKey}`);
+        out(`  ${(x.label ?? '(no label)').padEnd(22)} ${terms}${x.pricesShownUsd ? `  (≈ ${Object.entries(x.pricesShownUsd).map(([p, v]) => `${p} ${v}`).join(', ')})` : ''}`);
+        out(`  ${''.padEnd(22)} ${x.exitKey}${x.bondTnk !== null && x.bondTnk !== undefined ? `  · holds ${x.bondTnk} TNK` : ''}`);
       }
+      if (r.hiddenBelowBond) out(`${r.hiddenBelowBond} more hidden: they hold less than directory.minBondTnk (${r.minBondTnk} TNK).`);
       out('Details: tracvpn info <exit key>. Save one: tracvpn exits add <name> <exit key>');
     }, r);
   },
@@ -336,7 +338,7 @@ const commands = {
       emit(() => out(`Nothing paid. To pay: tracvpn buy ${q.exitKey} --plan ${q.plan} --max-total ${q.totalTnk} --yes`), { paid: false, quote: q, problems: [] });
       return;
     }
-    const r = await app.buy({ ...base, confirmTotal: q.totalTnk, onProgress: progress });
+    const r = await unattended('buy', q.totalTnk, q.exitKey, () => app.buy({ ...base, confirmTotal: q.totalTnk, onProgress: progress }));
     emit(() => {
       out(`Paid. Plan ID: ${r.planId}`);
       if (r.activated) out(`Active until ≈ ${r.activation.endsAt} (${est}). Start the proxy with: tracvpn connect`);
@@ -460,17 +462,28 @@ const commands = {
     const q = await app.tipQuote(base);
     if (!JSON_OUT) {
       out(`Tip ${q.recipient}${platform ? '' : ` (${q.to})`}`);
-      out(`  Tip          ${q.amountTnk} TNK${q.real ? '  (REAL TNK)' : ''}`);
+      out(`  Tip          ${q.amountTnk} TNK${q.amountUsd ? ` (≈ ${q.amountUsd})` : ''}${q.real ? '  (REAL TNK)' : ''}`);
       out(`  Network fee  ${q.networkFeeTnk} TNK`);
-      out(`  Total        ${q.totalTnk} TNK   (balance ${q.balanceTnk} TNK, sent through ${q.rpc})`);
+      out(`  Total        ${q.totalTnk} TNK${q.totalUsd ? ` (≈ ${q.totalUsd})` : ''}   (balance ${q.balanceTnk} TNK, sent through ${q.rpc})`);
       out('  A tip is sent at once and cannot be refunded.');
     }
     if (!q.enough) throw new AppError('cannot_pay', `Not enough TNK: the tip needs ${q.totalTnk} and the balance is ${q.balanceTnk}. Nothing was sent.`);
     let go = opts.yes === true;
     if (!go && interactive() && !JSON_OUT) go = await confirm(`Send ${q.totalTnk} TNK${q.real ? ' (REAL TNK)' : ''} now?`);
     if (!go) { emit(() => out('Nothing sent. Add --yes to send.'), { sent: false, quote: q }); return; }
-    const r = await app.tip({ ...base, confirmTnk: q.totalTnk });
+    const r = await unattended('tip', q.totalTnk, base.exitKey ?? 'platform', () => app.tip({ ...base, confirmTnk: q.totalTnk }));
     emit(() => out(r.confirmed ? `Thank you! Sent ${r.amountTnk} TNK to ${r.recipient}. Transaction ${r.tx}` : `Sent to the network, not confirmed yet. Transaction ${r.tx}. Check with: tracvpn tips`), { sent: true, ...r });
+  },
+
+  async spend() {
+    const r = await app.agentSpend();
+    emit(() => {
+      const lim = l => [l.dailyTnk && `${l.dailyTnk} TNK a day`, l.weeklyTnk && `${l.weeklyTnk} TNK a week`, l.dailyUsd && `$${l.dailyUsd} a day`, l.weeklyUsd && `$${l.weeklyUsd} a week`].filter(Boolean).join(', ') || 'no limit';
+      out(`Agent spending on ${r.network}: ${lim(r.all)}`);
+      out(`  sent in the last 24 hours: ${r.all.spent24hTnk} TNK${r.all.spent24hUsd ? ` (≈ $${r.all.spent24hUsd})` : ''}; last 7 days: ${r.all.spent7dTnk} TNK`);
+      for (const [name, a] of Object.entries(r.agents)) out(`  ${name.padEnd(20)} ${a.spent24hTnk} TNK today, ${a.spent7dTnk} TNK this week; limit ${lim(a)}`);
+      out('Agents are the MCP tools, and this CLI when it runs outside a terminal. Change limits with: tracvpn config agentSpend.dailyTnk 10');
+    }, r);
   },
 
   async tips() {
@@ -617,13 +630,21 @@ function lockArg(v) {
   return k;
 }
 
+/**
+ * Money sent without a person at the terminal (an agent or a script with --yes) runs within the agent spending
+ * limits, as "cli". A person who confirms at the terminal is not limited.
+ */
+function unattended(kind, amountTnk, ref, send) {
+  return interactive() ? send() : app.agentMoney({ agent: 'cli', amountTnk, kind, ref }, send);
+}
+
 function printQuote(q) {
   const row = (label, value) => out(`  ${label.padEnd(24)}${value}`);
   out(`${q.label} (${q.length}) from ${q.operator}${q.real ? '   ** MAINNET: REAL TNK **' : ''}`);
-  row('Price to operator', `${q.priceTnk} TNK`);
+  row('Price to operator', `${q.priceTnk} TNK${q.priceUsd ? ` (≈ ${q.priceUsd})` : ''}${q.exitPriceUsd ? `, the exit's price is $${q.exitPriceUsd}` : ''}`);
   if (q.platformFeeTnk !== '0') row('Platform fee (older exit)', `${q.platformFeeTnk} TNK`);
   row(`Network fee (${q.tranches} lock${q.tranches > 1 ? 's' : ''})`, `${q.networkFeeTnk} TNK`);
-  row('Total now', `${q.totalTnk} TNK   (balance ${q.balanceTnk} TNK, your limit ${q.limitTnk} TNK)`);
+  row('Total now', `${q.totalTnk} TNK${q.totalUsd ? ` (≈ ${q.totalUsd})` : ''}   (balance ${q.balanceTnk} TNK, your limit ${q.limitTnk} TNK)`);
   row('Runs', `from now until ≈ ${q.endsAt} (${est})`);
   if (q.tranches > 1) {
     out(`  Paid as ${q.tranches} parts of ${q.trancheLength}; each is released to the operator only as it begins:`);

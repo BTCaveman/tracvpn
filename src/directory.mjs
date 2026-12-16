@@ -3,6 +3,7 @@
 // the directory is trusted: a listing is only a key, and everything shown about it comes from the exit itself and is
 // checked like any exit's answer. Records on the DHT expire after ~20 minutes, so a listed exit re-announces every 10.
 import { createHash } from 'node:crypto';
+import tracCrypto from 'trac-crypto-api';
 
 export const DIRECTORY_PROTOCOL = 'tracvpn/directory/v1';
 /** The DHT topic of a Trac network's directory ("trac" or "testtrac"). */
@@ -51,4 +52,26 @@ export class Listing {
     clearInterval(this.timer);
     await Promise.race([this.dht.unannounce(this.topic, this.keyPair).catch(() => {}), new Promise(r => setTimeout(r, 3000).unref?.())]);
   }
+}
+
+// ---- refundable deposit ("bond") ----
+// A listed exit can show how much TNK its operator holds at the payout address, as a deposit against spam listings
+// that never leaves their wallet. The payout wallet signs this exit's key, so the deposit cannot be borrowed from
+// someone else's address; clients read the balance from a Trac RPC each time they look, and can hide exits below
+// directory.minBondTnk. A balance can still move after a check: it is a signal, not escrow.
+export const BOND_PROTOCOL = 'tracvpn/bond/v1';
+const bondMessage = (exitKeyHex, address) => Buffer.from(`${BOND_PROTOCOL}\n${exitKeyHex}\n${address}`);
+
+/** The payout wallet's signature over this exit key: { address, sig }. */
+export function signBond(wallet, exitKeyHex) {
+  return { address: wallet.address, sig: Buffer.from(wallet.sign(bondMessage(exitKeyHex, wallet.address))).toString('hex') };
+}
+
+/** Whether `bond` is a valid signature by `address`'s key over this exit key. */
+export function verifyBond(bond, exitKeyHex, address) {
+  if (!bond || bond.address !== address || !/^[0-9a-f]{128}$/.test(String(bond.sig ?? ''))) return false;
+  try {
+    const publicKey = tracCrypto.address.decode(address);
+    return publicKey?.length === 32 && tracCrypto.signature.verify(Buffer.from(bond.sig, 'hex'), bondMessage(exitKeyHex, address), publicKey) === true;
+  } catch { return false; }
 }

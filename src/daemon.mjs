@@ -59,7 +59,18 @@ export class VpnDaemon {
   quote({ exit, plan, devices = [] }) { return this.app.quote({ exitKey: exit, plan, devices }); }
   plans() { return this.app.plans(); }
   refundQuote({ target = 'all' } = {}) { return this.app.refundQuote(target); }
-  tipQuote({ exit, to = 'operator', amount }) { return this.app.tipQuote({ exitKey: exit, to, amount }); }
+  tipQuote({ exit, to = 'operator', amount, amountUsd }) { return this.app.tipQuote({ exitKey: exit, to, amount, amountUsd }); }
+  usd() { return this.app.usd(); }
+  agentSpend() { return this.app.agentSpend(); }
+
+  /**
+   * MONEY from an agent (everything on the control API comes from the MCP tools or the CLI): runs within the agent
+   * spending limits. A buy, renewal or tip sends confirmTnk (each checks it equals the real total); a refund sends 0.
+   */
+  agentMoney(method, { _agent, ...params }) {
+    const amountTnk = method === 'refund' ? '0' : typeof params.confirmTnk === 'string' ? params.confirmTnk : '0';
+    return this.app.agentMoney({ agent: _agent, amountTnk, kind: method, ref: params.exit ?? params.planId ?? params.to }, () => this[method](params));
+  }
   tips({ limit } = {}) { return this.app.tips({ limit }); }
   tip({ exit, to = 'operator', amount, confirmTnk, again }) { return this.app.tip({ exitKey: exit, to, amount, confirmTnk, again }); }
 

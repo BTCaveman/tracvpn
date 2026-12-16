@@ -195,6 +195,50 @@ tracvpn tips                  # tips you sent and whether they confirmed
 - Sending the same tip again within 2 minutes is refused, so a double click never pays twice.
 - Every tip is logged in `tips.json` before it is sent, with its transaction ID.
 
+## Dollar values
+
+TNK's value moves, so TracVPN shows dollar values next to TNK in quotes, tips and the directory, and exits can price
+plans in dollars.
+
+- The price comes from **your own [Gator](https://github.com/Trac-Systems/intercom-gator) node** (the
+  `intercom-gator` app) on this computer, over its local API. TracVPN reads Gator's agent token
+  (`~/.intercom-gator/api-token`) and port, checks that the listener proves it holds the same token before sending
+  it, and only asks for the TNK price.
+- It is used **only when Gator marks it confirmed** (green). Otherwise TracVPN shows TNK only and refuses amounts
+  given in dollars rather than guess. Test TNK has no dollar value, so this is mainnet only. `tracvpn config
+  usd.source off` turns it off.
+- **Exits:** `tracvpn config exit.pricesUsd.month 3` prices the month plan at $3. Each quote converts it to TNK at the
+  exit's confirmed price at that moment (rounded up to 0.01 TNK), and the signed quote fixes that amount for its
+  half-hour life. While the exit has no confirmed price, a dollar-priced plan is not offered (a TNK price for the same
+  plan, if set, is used instead). Clients see the exit's dollar price next to the TNK quote.
+- Tips: `vpn_tip_quote` takes `amountUsd` instead of `amount`.
+
+## Agent spending limits
+
+Agents can only send so much TNK: by default **10 TNK in any 24 hours and 30 TNK in any 7 days on mainnet**, in
+total. Plans, renewals and tips count; refunds do not. A payment over a limit is refused before anything is sent.
+
+- "Agents" are the MCP tools (named by their MCP client, for example `claude-code`) and the CLI when it runs outside
+  a terminal (`--yes` in a script). When you confirm at the terminal yourself, you are not limited.
+- `tracvpn spend` (or `vpn_spend`) shows the limits and what agents sent.
+- `tracvpn config agentSpend.dailyTnk 20`, `agentSpend.weeklyTnk 50`, dollar limits `agentSpend.dailyUsd 5`
+  (checked at the confirmed Gator price; with none, a dollar limit blocks agent payments), one agent
+  `agentSpend.agents.claude-code.dailyTnk 2`, and `none` to remove a limit. Testnet has none by default.
+- This sits on top of the per-purchase limit (`limits.maxPlanTnk` / `limits.mainnetMaxPlanTnk`). It is a guardrail
+  for agents, not a security boundary.
+
+## Directory deposits
+
+A listed exit shows how much TNK its operator holds at the payout address (`bondTnk` in `tracvpn directory`). The exit
+proves the address is the operator's own: the payout wallet signs the exit's key. The TNK never leaves the operator's
+wallet, so this "deposit" is refundable by nature. It filters out throwaway spam listings without charging anyone.
+
+- `tracvpn config directory.minBondTnk 100` hides listed exits that hold less than 100 TNK (`off` shows all). It is
+  off by default; turn it on if the directory fills with spam.
+- The balance is read from a Trac RPC each time you look (on mainnet the public one). It can move after the check: a
+  deposit is a cost to fake, not proof of honesty.
+- An exit with a separate `exit.payoutAddress` cannot sign for it, so it shows no deposit.
+
 ## Use with AgentHub
 
 TracVPN is packaged for AgentHub (`agenthub.json`). AgentHub runs `tracvpn start` as a background service, and agents
@@ -215,6 +259,7 @@ TracVPN refuses a data folder or key file that other users can read.
 | `exit-key.json` | an exit's identity; clients pay this key | **Yes**, if you run an exit |
 | `config.json` | settings | optional |
 | `tips.json` | tips you sent, with transaction IDs | optional |
+| `spend-<network>.json` | what agents sent, for the agent spending limits (8 days) | no |
 
 Wallet password: set `TRACVPN_WALLET_PASSWORD_FILE` to a 0600 file holding it, or `TRACVPN_WALLET_PASSWORD`, or type
 it when asked. TracVPN removes both variables from its environment once read.

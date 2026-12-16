@@ -66,7 +66,7 @@ export const DEFAULT_CONFIG = Object.freeze({
   rpcUrl: 'http://127.0.0.1:5170',  // a Trac MSB 0.3 node; the public mainnet RPC has no HTLC yet
   checkRpcUrl: null,                // optional second RPC an exit cross-checks reads against
   dhtBootstrap: null,               // null = the public HyperDHT bootstrap; a list only for private test networks
-  exit: { enabled: false, prices: {}, payoutAddress: null, ipv6: false, lanClients: false, quoteKeys: [], dailyGbCap: null,
+  exit: { enabled: false, prices: {}, pricesUsd: {}, payoutAddress: null, ipv6: false, lanClients: false, quoteKeys: [], dailyGbCap: null,
     // Free access, no payment and no chain: off, invite (only the device keys in invites) or open (anyone with the key).
     free: 'off', invites: [], freeDailyGbCap: 1, freeMaxDevices: 50,
     // Public directory (opt-in): announce this exit so clients can find it with "tracvpn directory".
@@ -76,12 +76,32 @@ export const DEFAULT_CONFIG = Object.freeze({
   // Tips: a plain TNK transfer to an exit's operator or to TracVPN. rpcUrl null = Trac's public RPC on mainnet
   // (it relays transfers; no HTLC needed), rpcUrl on testnet. maxTnk null = 5 on mainnet, 10 on testnet, per tip.
   tips: { rpcUrl: null, maxTnk: null },
+  // Dollar values: "gator" reads TNK/USD from your own Gator node (the intercom-gator app) and uses it only when Gator
+  // confirms it (green); "off" shows TNK only. Exits can price plans in dollars (exit.pricesUsd.day/month): each quote
+  // then fixes the TNK amount at that moment. Test TNK has no dollar value, so testnet has none.
+  usd: { source: 'gator', gatorData: null },
+  // Agent spending limits: the most TNK agents (MCP tools) may send in a rolling day and week, in total and per agent
+  // (agents.<name>). null = no limit. Defaults: 10 a day and 30 a week on mainnet, none on testnet.
+  agentSpend: {},
+  // Directory: minBondTnk hides listed exits whose operator does not hold at least this much TNK at the payout address
+  // they signed for (a refundable deposit: it never leaves their wallet). null shows every listed exit.
+  directory: { minBondTnk: null },
 });
 
 const bool = name => v => { if (v !== 'true' && v !== 'false') throw new Error(`${name} must be true or false.`); return v === 'true'; };
 const rpc = optional => v => {
   if (optional && v === 'off') return null;
   normalizeRpcUrl(v); // throws a plain message on a bad URL
+  return String(v);
+};
+const spendCap = v => {
+  if (v === 'none' || v === 'off') return null;
+  if (!/^\d{1,9}(\.\d{1,18})?$/.test(String(v))) throw new Error('A spending limit is an amount like 10, or "none".');
+  return String(v);
+};
+export const usdAmount = v => {
+  if (v === 'off') return undefined;
+  if (!/^\d{1,7}(\.\d{1,2})?$/.test(String(v)) || Number(v) <= 0) throw new Error('A dollar price is an amount like 2.50 (or "off").');
   return String(v);
 };
 const tnkCap = v => {
@@ -103,6 +123,18 @@ export const SETTERS = {
   'exit.enabled': bool('exit.enabled'),
   'exit.prices.day': v => price(v),
   'exit.prices.month': v => price(v),
+  'exit.pricesUsd.day': usdAmount,
+  'exit.pricesUsd.month': usdAmount,
+  'usd.source': v => { if (v !== 'gator' && v !== 'off') throw new Error('usd.source is gator or off.'); return v; },
+  'agentSpend.dailyTnk': spendCap,
+  'agentSpend.weeklyTnk': spendCap,
+  'agentSpend.dailyUsd': spendCap,
+  'agentSpend.weeklyUsd': spendCap,
+  'directory.minBondTnk': v => {
+    if (v === 'off' || v === '0') return null;
+    if (!/^\d{1,9}(\.\d{1,18})?$/.test(String(v))) throw new Error('directory.minBondTnk is a TNK amount like 100, or "off".');
+    return String(v);
+  },
   'exit.payoutAddress': v => {
     if (v === 'off') return null;
     if (!isAddress(v) || (prefixOf(v) !== 'trac' && prefixOf(v) !== 'testtrac')) throw new Error('exit.payoutAddress must be a Trac address (trac1… or testtrac1…), or "off" to use the wallet.');
@@ -166,9 +198,12 @@ export function loadConfig(home = dataDir()) {
   const c = readJson(join(home, 'config.json'), {});
   return {
     ...DEFAULT_CONFIG, ...c,
-    exit: { ...DEFAULT_CONFIG.exit, ...(c.exit ?? {}), prices: { ...(c.exit?.prices ?? {}) } },
+    exit: { ...DEFAULT_CONFIG.exit, ...(c.exit ?? {}), prices: { ...(c.exit?.prices ?? {}) }, pricesUsd: { ...(c.exit?.pricesUsd ?? {}) } },
     limits: { ...DEFAULT_CONFIG.limits, ...(c.limits ?? {}) },
     tips: { ...DEFAULT_CONFIG.tips, ...(c.tips ?? {}) },
+    usd: { ...DEFAULT_CONFIG.usd, ...(c.usd ?? {}) },
+    agentSpend: { ...(c.agentSpend ?? {}), agents: { ...(c.agentSpend?.agents ?? {}) } },
+    directory: { ...DEFAULT_CONFIG.directory, ...(c.directory ?? {}) },
     saved: { ...(c.saved ?? {}) },
   };
 }
@@ -178,7 +213,18 @@ export function loadConfig(home = dataDir()) {
  */
 export const OPEN_EXIT_WARNING = 'Open free access lets ANYONE with your exit key send traffic from your internet connection, and abuse by strangers can be traced to your IP address. Prefer invite (only the device keys you add to exit.invites).';
 
+const AGENT_LIMIT = /^agentSpend\.agents\.([A-Za-z0-9_-]{1,40})\.(dailyTnk|weeklyTnk|dailyUsd|weeklyUsd)$/;
+
 export function setConfig(key, value, home = dataDir(), { confirmMainnet = false, confirmOpen = false } = {}) {
+  const agentLimit = AGENT_LIMIT.exec(key);
+  if (agentLimit) { // a limit for one agent, by the name its MCP client gives (agentSpend.agents.claude-code.dailyTnk 5)
+    const parsed = spendCap(value);
+    const c = loadConfig(home);
+    c.agentSpend.agents[agentLimit[1]] = { ...(c.agentSpend.agents[agentLimit[1]] ?? {}), [agentLimit[2]]: parsed };
+    privateDir(home);
+    writeJsonPrivate(join(home, 'config.json'), c);
+    return { config: c, key, value: parsed };
+  }
   if (!Object.hasOwn(SETTERS, key)) throw new Error(`Unknown setting "${key}". Settings: ${Object.keys(SETTERS).join(', ')}.`);
   const parsed = SETTERS[key](value);
   const c = loadConfig(home);
@@ -189,8 +235,8 @@ export function setConfig(key, value, home = dataDir(), { confirmMainnet = false
     throw new Error(`${OPEN_EXIT_WARNING} To open it anyway, run: tracvpn config exit.free open --confirm-open`);
   }
   const [head, mid, tail] = key.split('.');
-  if (key.startsWith('exit.prices.')) {
-    if (parsed === undefined) delete c.exit.prices[tail]; else c.exit.prices[tail] = parsed;
+  if (key.startsWith('exit.prices.') || key.startsWith('exit.pricesUsd.')) {
+    if (parsed === undefined) delete c.exit[mid][tail]; else c.exit[mid][tail] = parsed;
   } else if (mid !== undefined) c[head][mid] = parsed;
   else c[key] = parsed;
   privateDir(home);

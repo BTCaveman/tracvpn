@@ -14,7 +14,9 @@ import { ExitPolicy } from './policy.mjs';
 import { PLANS, quote as priceQuote, trancheWindow, epochsToText, epochsFromNowText, REVEAL_LEAD_EPOCHS } from './plans.mjs';
 import { units, tnk, parseUnits } from './units.mjs';
 import { isAddress, prefixOf, FEE_RECIPIENTS } from './fee.mjs';
-import { lookupExits, directoryTopic } from './directory.mjs';
+import { lookupExits, directoryTopic, signBond, verifyBond } from './directory.mjs';
+import { UsdPrice, usdLabel, usdToTnk } from './price.mjs';
+import { SpendLedger, spendLimits, cleanAgent } from './spend.mjs';
 import { Tipper, PUBLIC_RPC, TIP_DEFAULTS } from './tip.mjs';
 import { clean } from './text.mjs';
 
@@ -28,8 +30,11 @@ export class AppError extends Error {
 }
 
 export class App {
-  constructor({ home = dataDir(), makeDht = null, fetchImpl = undefined, clientOptions = {} } = {}) {
+  constructor({ home = dataDir(), makeDht = null, fetchImpl = undefined, clientOptions = {}, usdPrice = null } = {}) {
     this.home = home;
+    this.usdOverride = usdPrice; // tests: a fixed dollar price source
+    this.usdSources = new Map();
+    this.ledgers = new Map();
     this.makeDhtImpl = makeDht;
     this.fetchImpl = fetchImpl;
     this.clientOptions = clientOptions;
@@ -79,6 +84,53 @@ export class App {
     return units(String(network === 'mainnet' ? l.mainnetMaxPlanTnk : l.maxPlanTnk));
   }
 
+  // ---- dollars and agent spending ----
+
+  /** The dollar price source for the current network (Gator, confirmed prices only), or the test override. */
+  usdSource(network = this.config().network) {
+    if (this.usdOverride) return this.usdOverride;
+    const c = this.config();
+    const key = `${network}|${c.usd?.source}|${c.usd?.gatorData ?? ''}`;
+    if (!this.usdSources.has(key)) {
+      this.usdSources.set(key, new UsdPrice({ network, enabled: c.usd?.source !== 'off', ...(c.usd?.gatorData && { dir: c.usd.gatorData }) }));
+    }
+    return this.usdSources.get(key);
+  }
+
+  /** The TNK/USD price TracVPN uses: from your Gator node, confirmed (green) only. */
+  async usd() {
+    const p = await this.usdSource().get();
+    return { ok: p.ok, usdPerTnk: p.ok ? p.usd : null, trust: p.trust, at: p.at ? new Date(p.at).toISOString() : null, source: p.source, ...(p.reason && { reason: p.reason }) };
+  }
+
+  /** Dollar labels ("$1.23") for TNK fields, at a confirmed price only. */
+  #usdOf(obj, fields, price) {
+    if (!price?.ok) return {};
+    const out = { usdPerTnk: price.usd };
+    for (const f of fields) if (typeof obj[f] === 'string' && AMOUNT.test(obj[f])) out[f.replace(/Tnk$/, 'Usd')] = usdLabel(units(obj[f]), price);
+    return out;
+  }
+
+  spendLedger(network = this.config().network) {
+    if (!this.ledgers.has(network)) {
+      this.ledgers.set(network, new SpendLedger({ file: join(privateDir(this.home), `spend-${network}.json`),
+        limits: () => spendLimits(this.config().agentSpend, network), price: () => this.usdSource(network).get() }));
+    }
+    return this.ledgers.get(network);
+  }
+
+  /** What agents have spent and may still spend on this network. */
+  async agentSpend() {
+    const network = this.config().network;
+    return { network, ...(await this.spendLedger(network).summary()), note: 'Agents are the MCP tools. Only you can change the limits (tracvpn config agentSpend.*).' };
+  }
+
+  /** Run a money call for an agent within the agent spending limits. amountTnk: what it sends (0 for a refund). */
+  agentMoney({ agent, amountTnk, kind, ref }, send) {
+    const amount = typeof amountTnk === 'string' && AMOUNT.test(amountTnk) ? amountTnk : '0';
+    return this.spendLedger().run({ agent: cleanAgent(agent), amountTnk: amount, kind, ref }, send);
+  }
+
   // ---- tips ----
 
   tipper(wallet) {
@@ -102,12 +154,17 @@ export class App {
   }
 
   /** What a tip costs (tip + network fee). Moves nothing. */
-  async tipQuote({ exitKey, to = 'operator', amount }) {
+  async tipQuote({ exitKey, to = 'operator', amount, amountUsd }) {
     const wallet = await this.wallet();
     const target = await this.#tipTarget({ exitKey, to }, wallet);
     try {
+      const price = await this.usdSource().get();
+      if (amountUsd !== undefined) {
+        if (amount !== undefined) throw new Error('Give amount (TNK) or amountUsd, not both.');
+        amount = usdToTnk(amountUsd, price);
+      }
       const q = await this.tipper(wallet).quote({ to: target.address, amount });
-      return { ...q, recipient: target.label, platform: to === 'platform', exitKey: target.exitKey, real: this.config().network === 'mainnet' };
+      return { ...q, ...this.#usdOf(q, ['amountTnk', 'networkFeeTnk', 'totalTnk', 'balanceTnk'], price), recipient: target.label, platform: to === 'platform', exitKey: target.exitKey, real: this.config().network === 'mainnet' };
     } catch (error) { throw error instanceof AppError ? error : new AppError('bad_request', error.message); }
   }
 
@@ -242,7 +299,11 @@ export class App {
       howTo: access === 'open' ? `Free for anyone: tracvpn connect --exit ${exitKey}` : `Free by invitation: give the operator your device key (tracvpn address), then: tracvpn connect --exit ${exitKey}`,
     };
     const label = typeof res.label === 'string' ? clean(res.label, 40) || null : null;
-    return { exitKey, operator: res.operator, label, prices, fee: { bps: Number(res.fee?.bps) || 0, recipient: isAddress(res.fee?.recipient) ? res.fee.recipient : null }, epoch: /^\d{1,19}$/.test(res.epoch ?? '') ? res.epoch : null, quotes: res.quotes ?? {}, free: free || null };
+    // The exit's own dollar prices (it converts them to TNK in each quote) and its deposit signature, if it gives them.
+    const pricesUsd = {};
+    for (const p of Object.keys(PLANS)) if (typeof res.pricesUsd?.[p] === 'string' && /^\d{1,7}(\.\d{1,2})?$/.test(res.pricesUsd[p])) pricesUsd[p] = res.pricesUsd[p];
+    const bond = res.bond && verifyBond(res.bond, exitKey, res.operator) ? { address: res.operator, sig: res.bond.sig } : null;
+    return { exitKey, operator: res.operator, label, prices, pricesUsd, bond, fee: { bps: Number(res.fee?.bps) || 0, recipient: isAddress(res.fee?.recipient) ? res.fee.recipient : null }, epoch: /^\d{1,19}$/.test(res.epoch ?? '') ? res.epoch : null, quotes: res.quotes ?? {}, free: free || null };
   }
 
   /**
@@ -272,7 +333,11 @@ export class App {
       return { k, amount: tnk(t.am), fee: tnk(t.fa), startsInEpochs: Number(w.start - epoch), startsAt: epochsFromNowText(Number(w.start - epoch)), refundableFromEpoch: w.refundEpoch.toString(), refundableAt: epochsFromNowText(Number(w.refundEpoch - epoch)) };
     });
     const cap = this.limitFor(network);
+    const price = await this.usdSource(network).get();
+    const shown = { priceTnk: priceText, networkFeeTnk: tnk(pq.networkFee), totalTnk: tnk(pq.outlay), balanceTnk: tnk(balance) };
     return {
+      ...this.#usdOf(shown, Object.keys(shown), price),
+      ...(info.pricesUsd?.[plan] && { exitPriceUsd: info.pricesUsd[plan] }),
       exitKey: info.exitKey, operator: info.operator, network, real: network === 'mainnet', plan, label: PLANS[plan].label,
       length: epochsToText(PLANS[plan].epochs), tranches: q.n, trancheLength: epochsToText(p),
       priceTnk: priceText, platformFeeTnk: tnk(pq.fa), platformFeeRecipient: q.fr, networkFeeTnk: tnk(pq.networkFee),
@@ -580,8 +645,11 @@ export class App {
         + 'Only do this where you are allowed to (your ISP, host and local law). To turn it on: tracvpn config exit.enabled true');
     }
     let prices = Object.fromEntries(Object.entries(c.exit.prices).filter(([p]) => Object.hasOwn(PLANS, p)));
+    // Dollar prices need a dollar value: mainnet only (test TNK has none).
+    let pricesUsd = c.network === 'mainnet' ? Object.fromEntries(Object.entries(c.exit.pricesUsd ?? {}).filter(([p]) => Object.hasOwn(PLANS, p))) : {};
+    if (c.network !== 'mainnet' && Object.keys(c.exit.pricesUsd ?? {}).length) log('exit.pricesUsd ignored: test TNK has no dollar value. Set TNK prices (exit.prices.*) on testnet.');
     const freeAccess = ['open', 'invite'].includes(c.exit.free) ? c.exit.free : 'off';
-    if (Object.keys(prices).length === 0 && freeAccess === 'off') {
+    if (Object.keys(prices).length === 0 && Object.keys(pricesUsd).length === 0 && freeAccess === 'off') {
       throw new AppError('no_price', 'Set a price (tracvpn config exit.prices.day 1.5) or offer free access (tracvpn config exit.free invite, then add device keys to exit.invites).');
     }
     const wallet = await this.wallet();
@@ -589,7 +657,7 @@ export class App {
     const payout = c.exit.payoutAddress ?? wallet.address;
     if (!isAddress(payout, prefix)) throw new AppError('bad_config', `exit.payoutAddress is not a ${c.network} address.`);
     let rail = null, checkRail = null, paidOff = null;
-    if (Object.keys(prices).length) {
+    if (Object.keys(prices).length || Object.keys(pricesUsd).length) {
       rail = this.rail(wallet, c.rpcUrl, { confirmTimeoutMs: 150_000 });
       checkRail = c.checkRpcUrl ? this.rail(null, c.checkRpcUrl) : null;
       try { await rail.currentEpoch(); if (checkRail) await checkRail.currentEpoch(); } catch (err) {
@@ -597,13 +665,16 @@ export class App {
         // Free access needs no chain: run free only, and say why plans are off.
         paidOff = `paid plans off: the Trac RPC (${c.network}) cannot serve them (${clean(err.message, 120)})`;
         log(paidOff);
-        rail = null; checkRail = null; prices = {};
+        rail = null; checkRail = null; prices = {}; pricesUsd = {};
       }
     }
     const keyPair = loadOrCreateKeyPair(this.exitKeyFile());
     const dht = this.makeDht();
     const exit = new Exit({
       dht, keyPair, rail, checkRail, operator: payout, prices, quoteKeys: c.exit.quoteKeys ?? [],
+      pricesUsd, usd: Object.keys(pricesUsd).length ? this.usdSource(c.network) : null,
+      // The payout wallet signs this exit key, so the directory can show the TNK it holds (only when it is this wallet).
+      bond: payout === wallet.address ? signBond(wallet, keyPair.publicKey.toString('hex')) : null,
       policy: new ExitPolicy({ ipv6: c.exit.ipv6 === true }), ledgerFile: join(this.home, 'exit-ledger.json'),
       options: { maxBytesPerPlanPerDay: c.exit.dailyGbCap ? Math.round(c.exit.dailyGbCap * 1e9) : 0, shareLocalAddress: c.exit.lanClients === true },
       free: { access: freeAccess, invites: c.exit.invites ?? [], maxDevices: Number(c.exit.freeMaxDevices) || 50,
@@ -611,7 +682,7 @@ export class App {
       listed: c.exit.listed === true, label: c.exit.label ?? null, log,
     });
     try { await exit.start(); } catch (err) { await dht.destroy({ force: true }).catch(() => {}); throw err; }
-    return { exit, dht, exitKey: keyPair.publicKey.toString('hex'), payout, claimer: wallet.address, prices, network: c.network, ipv6: c.exit.ipv6 === true,
+    return { exit, dht, exitKey: keyPair.publicKey.toString('hex'), payout, claimer: wallet.address, prices, ...(Object.keys(pricesUsd).length && { pricesUsd }), network: c.network, ipv6: c.exit.ipv6 === true,
       free: freeAccess, invites: (c.exit.invites ?? []).length, listed: c.exit.listed === true, ...(paidOff && { paidOff }) };
   }
 
@@ -622,7 +693,12 @@ export class App {
   async directory({ max = 30, timeoutMs = 10_000 } = {}) {
     const c = this.config();
     const prefix = tracConfig(c.network).addressPrefix;
-    return this.withDht(async dht => {
+    const price = await this.usdSource().get();
+    const minBond = c.directory?.minBondTnk ? units(String(c.directory.minBondTnk)) : null;
+    let tipper = null;
+    try { tipper = this.tipper(await this.wallet()); } catch {}
+    const held = async address => { try { return tipper ? await tipper.balance(address) : null; } catch { return null; } };
+    const result = await this.withDht(async dht => {
       const keys = await lookupExits(dht, directoryTopic(prefix), { max, timeoutMs });
       const exits = [];
       const queue = [...keys];
@@ -631,7 +707,12 @@ export class App {
           try {
             const res = await new Client({ dht, keyPair: DHT.keyPair(), exitKey: key, options: { ...this.clientOptions, connectTimeoutMs: 8000 } }).info();
             const info = this.#checkInfo(key, res);
-            exits.push({ exitKey: key, label: info.label, operator: info.operator, prices: info.prices, free: info.free ? { access: info.free.access, dailyGb: info.free.dailyGb } : null, feeBps: info.fee.bps });
+            const bondUnits = info.bond ? await held(info.operator) : null;
+            exits.push({ exitKey: key, label: info.label, operator: info.operator, prices: info.prices,
+              ...(Object.keys(info.pricesUsd).length && { pricesUsd: info.pricesUsd }),
+              ...(price.ok && { pricesShownUsd: Object.fromEntries(Object.entries(info.prices).map(([p, v]) => [p, usdLabel(units(v), price)])) }),
+              free: info.free ? { access: info.free.access, dailyGb: info.free.dailyGb } : null, feeBps: info.fee.bps,
+              bondTnk: bondUnits === null ? null : tnk(bondUnits), _bond: bondUnits });
           } catch { /* offline, refused or on another network: not shown */ }
         }
       };
@@ -639,6 +720,13 @@ export class App {
       exits.sort((a, b) => (b.free ? 1 : 0) - (a.free ? 1 : 0) || String(a.label ?? '~').localeCompare(String(b.label ?? '~')));
       return { network: c.network, found: keys.length, exits, note: 'Listings are self-published by exit operators. Labels are their own words, not checked.' };
     });
+    // Exits below directory.minBondTnk (TNK held at the payout address they signed for) are hidden, not trusted more.
+    const shown = minBond === null ? result.exits : result.exits.filter(e => e._bond !== null && e._bond >= minBond);
+    return {
+      ...result, exits: shown.map(({ _bond, ...e }) => e),
+      ...(minBond !== null && { minBondTnk: tnk(minBond), hiddenBelowBond: result.exits.length - shown.length }),
+      bondNote: 'bondTnk: TNK the operator holds at the payout address it signed for this exit (a deposit that stays in their wallet; it can move after this check). A deposit is no proof of honesty.',
+    };
   }
 
   /** Connect to a free exit: checks it offers free access, then joins with this device's key. Returns the session. */

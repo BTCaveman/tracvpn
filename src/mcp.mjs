@@ -28,7 +28,10 @@ export const TOOLS = [
   ['vpn_plans', 'plans', 'The user\'s plans on this network with their on-chain state, time left and refund status.', {}, [], read],
   ['vpn_refund_quote', 'refundQuote', 'Before a refund: which locks can be refunded now (never activated, past their refund time), the total refundTnk, and which become refundable later. Moves nothing.', { target: { type: 'string', pattern: '^([0-9a-f]{64}|all)$', description: 'A plan ID, a lock ID, or "all" (default).' } }, [], read],
   ['vpn_tip_quote', 'tipQuote', 'Before tipping: what a tip costs (the tip plus the network fee, as totalTnk), the balance and who gets it. to "operator" tips the operator of an exit (asked from the exit), "platform" tips TracVPN. Tips are plain TNK transfers through a Trac RPC (on mainnet Trac\'s public one), so they work with free exits too. Moves nothing.',
-    { exit: { ...exit, description: 'The exit whose operator gets the tip (not needed for platform).' }, to: { type: 'string', enum: ['operator', 'platform'] }, amount: { type: 'string', pattern: '^\\d{1,12}(\\.\\d{1,18})?$', description: 'Tip in TNK, e.g. "1".' } }, ['amount'], read],
+    { exit: { ...exit, description: 'The exit whose operator gets the tip (not needed for platform).' }, to: { type: 'string', enum: ['operator', 'platform'] }, amount: { type: 'string', pattern: '^\\d{1,12}(\\.\\d{1,18})?$', description: 'Tip in TNK, e.g. "1". Give this or amountUsd.' },
+      amountUsd: { type: 'string', pattern: '^\\d{1,7}(\\.\\d{1,2})?$', description: 'Tip in US dollars instead, e.g. "1", at the confirmed price from the user\'s Gator node (vpn_usd). Pass the quote\'s amountTnk to vpn_tip.' } }, [], read],
+  ['vpn_usd', 'usd', 'The TNK/USD price TracVPN uses for dollar amounts: from the user\'s own Gator node (the intercom-gator app), used only when Gator confirms it (green). ok false: no dollar amounts right now (reason says why); test TNK never has one. Quotes then add …Usd fields.', {}, [], read],
+  ['vpn_spend', 'agentSpend', 'Agent spending limits and what agents sent in the last 24 hours and 7 days, in total and per agent. Buys, renewals and tips count; MONEY tools refuse anything over a limit. Only the user can change the limits.', {}, [], read],
   ['vpn_tips', 'tips', 'Tips the user sent, with transaction IDs and whether they confirmed.', { limit: { type: 'integer', minimum: 1, maximum: 200 } }, [], read],
   ['vpn_panel', 'panel', 'Data for the AgentHub page panels. Agents can ignore this tool.', { name: { type: 'string', enum: ['you', 'plans'] } }, ['name'], read],
   ['vpn_connect', 'connect', 'Start the local SOCKS5 proxy (127.0.0.1 only) for a plan (picks the plan in force when there is only one), or, with exit, through a free exit: no payment, no chain. Only apps the user points at this proxy are protected; tell the user so.', { planId: hex64, exit: { ...exit, description: 'A free exit (key or saved name). Leave out to use a paid plan.' }, port: { type: 'integer', minimum: 1024, maximum: 65535 } }, []],
@@ -59,7 +62,9 @@ export async function runMcp({ data, version }) {
     try {
       checkArgs(tool[3], tool[4], args);
       await checkConsent(call, tool[1], args);
-      const result = await call(tool[1], args);
+      // Money calls carry the agent's name, for the agent spending limits.
+      const money = ['buy', 'renew', 'refund', 'tip'].includes(tool[1]);
+      const result = await call(tool[1], money ? { ...args, _agent: server.getClientVersion()?.name ?? 'agent' } : args);
       return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }], structuredContent: wrap(result) };
     } catch (error) {
       return { isError: true, content: [{ type: 'text', text: error.message }] };

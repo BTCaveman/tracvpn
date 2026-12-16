@@ -25,12 +25,13 @@ import { existsSync, readFileSync } from 'node:fs';
 import { verifyLock, secretMatches, devicesMatch } from './subscription.mjs';
 import { ByteReader, encodeFrame, pipeBoth } from './io.mjs';
 import { ExitPolicy } from './policy.mjs';
-import { EPOCH_SECONDS, PLANS, QUOTE_TTL_EPOCHS } from './plans.mjs';
+import { EPOCH_SECONDS, PLANS, QUOTE_TTL_EPOCHS, MIN_PRICE } from './plans.mjs';
 import { feeRecipientFor, FEE_RECIPIENTS, FEE_BPS, prefixOf } from './fee.mjs';
 import { Listing, directoryTopic, LABEL_MAX } from './directory.mjs';
 import { signQuote } from './quote.mjs';
 import { units, parseUnits } from './units.mjs';
 import { writeJsonPrivate } from './store.mjs';
+import { usdToTnk } from './price.mjs';
 
 const HEX32 = /^[0-9a-f]{64}$/;
 const DAY_MS = 86_400_000;
@@ -72,10 +73,12 @@ export class Exit {
    * quoteKeys: extra exit public keys (hex) of the same operator whose quotes this exit honours.
    * ledgerFile: where admitted devices are kept across restarts (none = memory only).
    */
-  constructor({ dht, keyPair, rail = null, checkRail = null, operator, prices = {}, recipients, quoteKeys = [], policy = new ExitPolicy(), ledgerFile = null, options = {}, free = {}, listed = false, label = null, log = () => {} }) {
+  constructor({ dht, keyPair, rail = null, checkRail = null, operator, prices = {}, pricesUsd = {}, usd = null, bond = null, recipients, quoteKeys = [], policy = new ExitPolicy(), ledgerFile = null, options = {}, free = {}, listed = false, label = null, log = () => {} }) {
     this.free = { ...FREE_DEFAULTS, ...free, invites: new Set((free.invites ?? []).map(k => String(k).toLowerCase())) };
     if (!FREE_ACCESS.includes(this.free.access)) throw new Error(`free.access must be one of ${FREE_ACCESS.join(', ')}.`);
-    const paid = Object.keys(prices ?? {}).length > 0;
+    // Plans priced in dollars need a dollar price source (usd, with get()); each quote then fixes the TNK amount.
+    const usdPlans = usd ? Object.fromEntries(Object.entries(pricesUsd ?? {}).filter(([p]) => Object.hasOwn(PLANS, p))) : {};
+    const paid = Object.keys(prices ?? {}).length > 0 || Object.keys(usdPlans).length > 0;
     if (!dht || !keyPair || !operator) throw new Error('Exit needs dht, keyPair and operator.');
     if (paid && !rail) throw new Error('Paid plans need a rail (a Trac RPC with native HTLC).');
     if (!paid && this.free.access === 'off') throw new Error('An exit needs prices, or free access (free.access invite or open).');
@@ -88,6 +91,12 @@ export class Exit {
     this.checkRail = checkRail;
     this.operator = operator;
     this.prices = prices;
+    this.pricesUsd = usdPlans;
+    this.usd = usd;
+    this.usdNow = null;            // the last dollar price read (UsdPrice shape); only ok prices are used
+    // { address, sig }: the payout wallet's signature over this exit key, so the directory can show (and filter on) the
+    // TNK the operator holds there: a deposit that never leaves their wallet.
+    this.bond = bond && typeof bond.address === 'string' && /^[0-9a-f]{128}$/.test(bond.sig ?? '') ? { address: bond.address, sig: bond.sig } : null;
     this.recipients = recipients ?? FEE_RECIPIENTS;
     this.quoteKeys = [Buffer.from(keyPair.publicKey), ...quoteKeys.map(k => Buffer.from(k, 'hex'))];
     this.policy = policy;
@@ -126,6 +135,10 @@ export class Exit {
     if (this.listed) this.listing = new Listing({ dht: this.dht, keyPair: this.keyPair, topic: directoryTopic(prefixOf(this.operator)), log: this.log }).start();
     const every = (ms, fn) => { const t = setInterval(fn, ms); t.unref?.(); this.timers.push(t); };
     if (this.rail) every(this.opts.epochRefreshMs, () => this.refreshEpoch().catch(err => this.log(`epoch: ${err.message}`)));
+    if (Object.keys(this.pricesUsd).length) {
+      await this.refreshUsd();
+      every(60_000, () => this.refreshUsd());
+    }
     every(this.opts.selfRefreshMs, () => this.refreshSelf());
     every(this.opts.sweepMs, () => this.sweep());
     return this;
@@ -239,14 +252,41 @@ export class Exit {
     return { ok: true, free: true, untilMs: until, ...(this.free.maxBytesPerDevicePerDay > 0 && { dailyBytes: this.free.maxBytesPerDevicePerDay }) };
   }
 
+  /** Re-read the dollar price for plans priced in dollars. Without a confirmed price those plans are not offered. */
+  async refreshUsd() {
+    try {
+      const was = this.usdNow?.ok;
+      this.usdNow = await this.usd.get();
+      if (was !== this.usdNow.ok) this.log(this.usdNow.ok ? `dollar prices on: $${this.usdNow.usd} per TNK` : `dollar-priced plans paused: ${this.usdNow.reason}`);
+    } catch (err) { this.usdNow = null; this.log(`dollar price: ${err.message}`); }
+  }
+
+  /** TNK prices in force now: the TNK prices, with dollar-priced plans converted at the current confirmed price. */
+  currentPrices() {
+    const out = { ...this.prices };
+    for (const [plan, usd] of Object.entries(this.pricesUsd)) {
+      if (!this.usdNow?.ok) { if (!Object.hasOwn(this.prices, plan)) delete out[plan]; continue; }
+      try {
+        const tnk = usdToTnk(usd, this.usdNow);
+        if (units(tnk) >= units(MIN_PRICE)) out[plan] = tnk;
+      } catch {}
+    }
+    return out;
+  }
+
   /** Public terms a client needs before paying: who gets paid, prices, fee, and a signed quote per plan. */
   info() {
+    const extras = {
+      ...(this.label && { label: this.label }),
+      ...(this.bond && { bond: this.bond }),
+      ...(Object.keys(this.pricesUsd).length && { pricesUsd: { ...this.pricesUsd } }),
+    };
     const freeTerms = this.free.access === 'off' ? null
       : { access: this.free.access, sessionMinutes: this.free.sessionMinutes, ...(this.free.maxBytesPerDevicePerDay > 0 && { dailyBytes: this.free.maxBytesPerDevicePerDay }) };
     const now = this.currentEpoch();
     if (now === null || !this.#epochFresh()) {
       // Free access needs no chain: answer with the free terms only (no prices, no quotes).
-      if (freeTerms) return { ok: true, v: 2, operator: this.operator, prices: {}, fee: { bps: 0, recipient: null }, epochSeconds: EPOCH_SECONDS, epoch: null, quotes: {}, free: freeTerms, ...(this.label && { label: this.label }) };
+      if (freeTerms) return { ok: true, v: 2, operator: this.operator, prices: {}, fee: { bps: 0, recipient: null }, epochSeconds: EPOCH_SECONDS, epoch: null, quotes: {}, free: freeTerms, ...extras };
       return { ok: false, code: 'not_ready', error: 'The exit cannot read the chain epoch right now. Try again shortly.' };
     }
     const fr = FEE_BPS > 0n ? feeRecipientFor(this.operator, this.recipients) : null; // 0.4+: no platform fee
@@ -254,15 +294,16 @@ export class Exit {
     const net = prefixOf(this.operator);
     const exp = (now + BigInt(QUOTE_TTL_EPOCHS)).toString();
     const quotes = {};
-    for (const [plan, price] of Object.entries(this.prices)) {
+    const prices = this.currentPrices();
+    for (const [plan, price] of Object.entries(prices)) {
       if (!Object.hasOwn(PLANS, plan)) continue;
       const pl = PLANS[plan];
       const terms = { net, ca: this.operator, plan, price: units(price).toString(), bps, fr, n: pl.tranches, p: pl.epochs / pl.tranches, exp };
       quotes[plan] = { ...terms, sig: signQuote(terms, this.keyPair.secretKey) };
     }
     return {
-      ok: true, v: 2, operator: this.operator, prices: { ...this.prices }, fee: { bps, recipient: fr },
-      epochSeconds: EPOCH_SECONDS, epoch: now.toString(), quotes, ...(freeTerms && { free: freeTerms }), ...(this.label && { label: this.label }),
+      ok: true, v: 2, operator: this.operator, prices, fee: { bps, recipient: fr },
+      epochSeconds: EPOCH_SECONDS, epoch: now.toString(), quotes, ...(freeTerms && { free: freeTerms }), ...extras,
     };
   }
 
