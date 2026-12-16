@@ -5,6 +5,9 @@
 //   { op: 'info' }                                        signed quotes and public terms
 //   { op: 'subscribe', lockId, secret?, devices, salt }   activate a PENDING tranche (with its secret) or join a
 //                                                         CLAIMED one; devices + salt prove this key is on the plan
+//   { op: 'free' }                                        join a free exit (no payment): allowed when the operator
+//                                                         offers free access to everyone ('open') or to this device
+//                                                         key ('invite'). Lasts free.sessionMinutes; clients renew.
 //   { op: 'connect', host, port }                         open a TCP flow (only for a subscribed device)
 // The exit answers with one frame { ok, ... } and, for a successful connect, then pipes raw bytes both ways.
 //
@@ -13,6 +16,9 @@
 // not lock out anyone who paid.
 //
 // Privacy: the exit never logs destinations, secrets or payloads; it keeps per-device and per-plan byte counts only.
+//
+// Free access needs no chain at all: an exit with no prices runs without a Trac RPC (for example on mainnet before it
+// serves HTLC). Free devices are judged by wall-clock time, never by epoch, and each has its own daily byte cap.
 
 import net from 'node:net';
 import { existsSync, readFileSync } from 'node:fs';
@@ -48,6 +54,15 @@ export const EXIT_DEFAULTS = Object.freeze({
   shareLocalAddress: false,       // never tell clients the exit's LAN addresses (tests on one machine need true)
 });
 
+export const FREE_ACCESS = Object.freeze(['off', 'invite', 'open']);
+export const FREE_DEFAULTS = Object.freeze({
+  access: 'off',                  // off | invite (only device keys in `invites`) | open (anyone with the exit key)
+  invites: [],                    // device keys (hex) allowed when access is 'invite'
+  sessionMinutes: 60,             // a free admission lasts this long; a connected client renews it
+  maxDevices: 50,                 // free devices admitted at once
+  maxBytesPerDevicePerDay: 1e9,   // per free device per UTC day; 0 = none
+});
+
 export class Exit {
   /**
    * dht: a HyperDHT node. keyPair: the exit's DHT key pair (also signs quotes). rail: HtlcRail with a wallet that
@@ -56,8 +71,13 @@ export class Exit {
    * quoteKeys: extra exit public keys (hex) of the same operator whose quotes this exit honours.
    * ledgerFile: where admitted devices are kept across restarts (none = memory only).
    */
-  constructor({ dht, keyPair, rail, checkRail = null, operator, prices, recipients, quoteKeys = [], policy = new ExitPolicy(), ledgerFile = null, options = {}, log = () => {} }) {
-    if (!dht || !keyPair || !rail || !operator || !prices) throw new Error('Exit needs dht, keyPair, rail, operator and prices.');
+  constructor({ dht, keyPair, rail = null, checkRail = null, operator, prices = {}, recipients, quoteKeys = [], policy = new ExitPolicy(), ledgerFile = null, options = {}, free = {}, log = () => {} }) {
+    this.free = { ...FREE_DEFAULTS, ...free, invites: new Set((free.invites ?? []).map(k => String(k).toLowerCase())) };
+    if (!FREE_ACCESS.includes(this.free.access)) throw new Error(`free.access must be one of ${FREE_ACCESS.join(', ')}.`);
+    const paid = Object.keys(prices ?? {}).length > 0;
+    if (!dht || !keyPair || !operator) throw new Error('Exit needs dht, keyPair and operator.');
+    if (paid && !rail) throw new Error('Paid plans need a rail (a Trac RPC with native HTLC).');
+    if (!paid && this.free.access === 'off') throw new Error('An exit needs prices, or free access (free.access invite or open).');
     this.dht = dht;
     this.keyPair = keyPair;
     this.rail = rail;
@@ -71,6 +91,7 @@ export class Exit {
     this.opts = { ...EXIT_DEFAULTS, ...options };
     this.log = log;
     this.devices = new Map();      // device key hex -> { dc, lockId, cutoff (BigInt) }
+    this.freeDevices = new Map();  // device key hex -> { until (ms) }: free admissions, by wall-clock time
     this.locks = new Map();        // lockId -> { dc, cutoff (BigInt), am (base units string), here (claimed by us) }
     this.sockets = new Map();      // device key hex -> Set of open DHT sockets
     this.unsub = new Map();        // device key hex -> { reserved: [timers], open: n } (no active plan)
@@ -93,13 +114,13 @@ export class Exit {
   get publicKey() { return this.keyPair.publicKey; }
 
   async start() {
-    await this.refreshEpoch().catch(err => this.log(`epoch: ${err.message}`)); // subscriptions wait for an epoch
+    if (this.rail) await this.refreshEpoch().catch(err => this.log(`epoch: ${err.message}`)); // subscriptions wait for an epoch
     // No LAN addresses in handshakes: clients have no business knowing the exit's local network.
     this.server = this.dht.createServer({ shareLocalAddress: this.opts.shareLocalAddress === true, firewall: remotePublicKey => this.#firewall(remotePublicKey) }, socket => this.#onConnection(socket));
     await this.server.listen(this.keyPair);
     this.refreshSelf();
     const every = (ms, fn) => { const t = setInterval(fn, ms); t.unref?.(); this.timers.push(t); };
-    every(this.opts.epochRefreshMs, () => this.refreshEpoch().catch(err => this.log(`epoch: ${err.message}`)));
+    if (this.rail) every(this.opts.epochRefreshMs, () => this.refreshEpoch().catch(err => this.log(`epoch: ${err.message}`)));
     every(this.opts.selfRefreshMs, () => this.refreshSelf());
     every(this.opts.sweepMs, () => this.sweep());
     return this;
@@ -151,9 +172,9 @@ export class Exit {
 
   /** Cut every device whose plan has ended and forget finished plans. Returns the device keys dropped. */
   sweep() {
+    const dropped = this.#sweepFree();
     const now = this.currentEpoch();
-    if (now === null) return [];
-    const dropped = [];
+    if (now === null) return dropped;
     for (const [key, sub] of this.devices) {
       if (now < sub.cutoff) continue;
       this.devices.delete(key);
@@ -170,16 +191,58 @@ export class Exit {
     return dropped;
   }
 
-  isSubscribed(key) {
+  isSubscribed(key) { return this.#paidSubscribed(key) || this.#freeSubscribed(key); }
+
+  #paidSubscribed(key) {
     const sub = this.devices.get(key);
     const now = this.currentEpoch();
     return !!sub && now !== null && now < sub.cutoff;
   }
 
+  #freeSubscribed(key) {
+    const f = this.freeDevices.get(key);
+    return !!f && Date.now() < f.until && this.#freeAllows(key);
+  }
+
+  // Whether the operator's current setting lets this device key in for free.
+  #freeAllows(key) {
+    return this.free.access === 'open' || (this.free.access === 'invite' && this.free.invites.has(key));
+  }
+
+  #sweepFree() {
+    const dropped = [];
+    for (const [key, f] of this.freeDevices) {
+      if (Date.now() < f.until && this.#freeAllows(key)) continue;
+      this.freeDevices.delete(key);
+      if (!this.#paidSubscribed(key)) { for (const s of this.sockets.get(key) ?? []) s.destroy(); dropped.push(key); }
+    }
+    return dropped;
+  }
+
+  /** Admit device `key` for free, when the operator allows it. Returns the reply frame. */
+  joinFree(key) {
+    if (this.free.access === 'off') return { ok: false, code: 'not_free', error: 'This exit has no free access. See its prices with "tracvpn info".' };
+    if (!this.#freeAllows(key)) return { ok: false, code: 'not_invited', error: 'This exit is free by invitation only, and this device is not invited. Send its operator your device key (tracvpn address).' };
+    const r = this.rate.get(key);
+    if (!r || Date.now() - r.at > 60_000) this.rate.set(key, { at: Date.now(), n: 1 });
+    else if (++r.n > this.opts.subscribesPerMinute) return { ok: false, code: 'busy', error: 'Too many requests from this device. Wait a minute.' };
+    this.#sweepFree();
+    if (!this.freeDevices.has(key) && this.freeDevices.size >= this.free.maxDevices) return { ok: false, code: 'full', error: 'This free exit is full right now. Try again later.' };
+    const until = Date.now() + this.free.sessionMinutes * 60_000;
+    this.freeDevices.set(key, { until });
+    return { ok: true, free: true, untilMs: until, ...(this.free.maxBytesPerDevicePerDay > 0 && { dailyBytes: this.free.maxBytesPerDevicePerDay }) };
+  }
+
   /** Public terms a client needs before paying: who gets paid, prices, fee, and a signed quote per plan. */
   info() {
+    const freeTerms = this.free.access === 'off' ? null
+      : { access: this.free.access, sessionMinutes: this.free.sessionMinutes, ...(this.free.maxBytesPerDevicePerDay > 0 && { dailyBytes: this.free.maxBytesPerDevicePerDay }) };
     const now = this.currentEpoch();
-    if (now === null || !this.#epochFresh()) return { ok: false, code: 'not_ready', error: 'The exit cannot read the chain epoch right now. Try again shortly.' };
+    if (now === null || !this.#epochFresh()) {
+      // Free access needs no chain: answer with the free terms only (no prices, no quotes).
+      if (freeTerms) return { ok: true, v: 2, operator: this.operator, prices: {}, fee: { bps: 0, recipient: null }, epochSeconds: EPOCH_SECONDS, epoch: null, quotes: {}, free: freeTerms };
+      return { ok: false, code: 'not_ready', error: 'The exit cannot read the chain epoch right now. Try again shortly.' };
+    }
     const fr = feeRecipientFor(this.operator, this.recipients);
     const bps = fr ? Number(FEE_BPS) : 0;
     const net = prefixOf(this.operator);
@@ -193,7 +256,7 @@ export class Exit {
     }
     return {
       ok: true, v: 2, operator: this.operator, prices: { ...this.prices }, fee: { bps, recipient: fr },
-      epochSeconds: EPOCH_SECONDS, epoch: now.toString(), quotes,
+      epochSeconds: EPOCH_SECONDS, epoch: now.toString(), quotes, ...(freeTerms && { free: freeTerms }),
     };
   }
 
@@ -204,7 +267,7 @@ export class Exit {
     let up = 0, down = 0;
     for (const b of this.bytes.values()) { up += b.up; down += b.down; }
     return {
-      subscribedDevices: this.devices.size, flows: this.flows, unsubscribed: this.unsubTotal,
+      subscribedDevices: this.devices.size, freeDevices: [...this.freeDevices.values()].filter(f => Date.now() < f.until).length, freeAccess: this.free.access, flows: this.flows, unsubscribed: this.unsubTotal,
       activePlans: new Set([...this.devices.values()].map(d => d.dc)).size, claimedHere: claimed, earnedUnits: earned.toString(),
       bytesUp: up, bytesDown: down, epoch: this.currentEpoch()?.toString() ?? null, selfKnown: this.selfKnown,
     };
@@ -274,6 +337,11 @@ export class Exit {
         socket.end();
         return;
       }
+      if (msg.op === 'free') {
+        reply(this.joinFree(key));
+        socket.end();
+        return;
+      }
       if (msg.op === 'subscribe') {
         const result = await this.subscribe(key, msg);
         reply(result);
@@ -292,6 +360,7 @@ export class Exit {
 
   /** Activate (PENDING + secret) or join (CLAIMED) a plan tranche for device `key`. Returns the reply frame. */
   async subscribe(key, { lockId, secret, devices, salt }) {
+    if (!this.rail) return { ok: false, code: 'not_paid', error: 'This exit runs free access only; it sells no plans right now.' };
     if (typeof lockId !== 'string' || !HEX32.test(lockId)) return { ok: false, code: 'bad_request', error: 'Bad lock ID.' };
     if (secret !== undefined && (typeof secret !== 'string' || !HEX32.test(secret))) return { ok: false, code: 'bad_request', error: 'Bad secret.' };
     const proof = { devices, salt };
@@ -374,13 +443,17 @@ export class Exit {
 
   async #connect(key, socket, reader, { host, port }, reply) {
     const refuse = (code, error) => { reply({ ok: false, code, error }); socket.end(); };
-    const sub = this.devices.get(key);
-    if (!this.isSubscribed(key)) return refuse('not_subscribed', 'No active plan for this device.');
+    // A paid plan wins over free access; free devices are counted one by one ("free:<key>").
+    const paid = this.#paidSubscribed(key);
+    if (!paid && !this.#freeSubscribed(key)) return refuse('not_subscribed', 'No active plan for this device.');
     if (!this.selfKnown) return refuse('not_ready', 'The exit is still starting. Try again shortly.');
-    const dc = sub.dc;
-    if (this.opts.maxBytesPerPlanPerDay > 0) {
+    const dc = paid ? this.devices.get(key).dc : `free:${key}`;
+    const cap = paid ? this.opts.maxBytesPerPlanPerDay : this.free.maxBytesPerDevicePerDay;
+    if (cap > 0) {
       const b = this.planBytes.get(dc);
-      if (b && b.day === Math.floor(Date.now() / DAY_MS) && b.bytes >= this.opts.maxBytesPerPlanPerDay) return refuse('quota', 'This plan reached the exit\'s daily fair-use limit.');
+      if (b && b.day === Math.floor(Date.now() / DAY_MS) && b.bytes >= cap) {
+        return refuse('quota', paid ? 'This plan reached the exit\'s daily fair-use limit.' : 'This device reached the free exit\'s daily limit. Try again tomorrow (UTC).');
+      }
     }
     const deviceFlows = this.flowsByDevice.get(key) ?? 0;
     const planFlows = this.flowsByPlan.get(dc) ?? 0;

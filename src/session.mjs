@@ -96,3 +96,62 @@ export class PlanSession {
     this.dht = null;
   }
 }
+
+/**
+ * A connection to a free exit: no plan, no chain. Joins with this device's own key (the one an operator invites) and
+ * renews the admission well before it runs out, for as long as the proxy runs.
+ */
+export class FreeSession {
+  constructor({ app, exitKey, port = 1080, auth = null, onEvent = () => {}, renewMs = null }) {
+    this.app = app;
+    this.exitKey = exitKey;
+    this.port = port;
+    this.auth = auth;
+    this.onEvent = onEvent;
+    this.renewMs = renewMs;
+    this.client = null;
+    this.dht = null;
+    this.timer = null;
+    this.until = null; // ms the current admission lasts until
+  }
+
+  async start() {
+    this.dht = this.app.makeDht();
+    this.client = new Client({ dht: this.dht, keyPair: this.app.deviceKey(), exitKey: this.exitKey, options: this.app.clientOptions });
+    try {
+      const first = await this.tick();
+      if (!first.admitted) throw Object.assign(new Error(first.reason ?? 'The exit did not let this device in.'), { code: first.code });
+      await this.client.listenSocks({ host: '127.0.0.1', port: this.port, auth: this.auth });
+    } catch (err) {
+      await this.stop();
+      throw err;
+    }
+    // Renew at half the admission time (at least every minute, at most every 15 minutes).
+    const every = this.renewMs ?? Math.min(15 * 60_000, Math.max(60_000, Math.floor((this.until - Date.now()) / 2)));
+    this.timer = setInterval(() => this.tick().catch(err => this.onEvent({ type: 'error', error: clean(err.message) })), every);
+    this.timer.unref?.();
+    return { port: this.port, free: true, until: new Date(this.until).toISOString() };
+  }
+
+  async tick() {
+    const res = await this.client.joinFree();
+    if (res?.ok === true) {
+      const fresh = this.until === null;
+      this.until = Number.isFinite(res.untilMs) ? res.untilMs : Date.now() + 60 * 60_000;
+      this.onEvent({ type: fresh ? 'joined' : 'renewed', free: true, until: new Date(this.until).toISOString() });
+      return { admitted: true, until: this.until };
+    }
+    const reason = clean(res?.error) || 'The exit did not let this device in.';
+    this.onEvent({ type: 'refused', free: true, code: clean(res?.code, 32), error: reason });
+    return { admitted: false, reason, code: clean(res?.code, 32) };
+  }
+
+  async stop() {
+    if (this.timer) clearInterval(this.timer);
+    this.timer = null;
+    await this.client?.close().catch(() => {});
+    await this.dht?.destroy({ force: true }).catch(() => {});
+    this.client = null;
+    this.dht = null;
+  }
+}

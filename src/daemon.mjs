@@ -45,8 +45,10 @@ export class VpnDaemon {
     const s = await this.app.status();
     return {
       running: true, ...s,
-      proxy: this.session ? { listening: true, host: '127.0.0.1', port: this.session.port, planId: this.session.planId, cutoffEpoch: this.session.session.cutoff?.toString() ?? null } : { listening: false },
-      exit: this.exit ? { running: true, exitKey: this.exit.exitKey, payout: this.exit.payout, prices: this.exit.prices, ...this.exit.exit.stats() } : { running: false, ...(this.exitError && { error: this.exitError }) },
+      proxy: !this.session ? { listening: false }
+        : this.session.free ? { listening: true, host: '127.0.0.1', port: this.session.port, free: true, exitKey: this.session.exitKey, until: this.session.session.until ? new Date(this.session.session.until).toISOString() : null }
+        : { listening: true, host: '127.0.0.1', port: this.session.port, planId: this.session.planId, cutoffEpoch: this.session.session.cutoff?.toString() ?? null },
+      exit: this.exit ? { running: true, exitKey: this.exit.exitKey, payout: this.exit.payout, prices: this.exit.prices, free: this.exit.free, ...(this.exit.paidOff && { paidOff: this.exit.paidOff }), ...this.exit.exit.stats() } : { running: false, ...(this.exitError && { error: this.exitError }) },
     };
   }
 
@@ -63,8 +65,9 @@ export class VpnDaemon {
       const s = await this.status();
       return { panel: [
         ['Network', s.real ? 'mainnet (real TNK)' : 'testnet'], ['Address', s.address ?? '—'], ['Balance', s.balance ? `${s.balance} TNK` : '—'],
-        ['Proxy', s.proxy.listening ? `127.0.0.1:${s.proxy.port}` : 'off'], ['Exit', s.exit.running ? `running (${s.exit.subscribedDevices} devices)` : 'off'],
-        ['Chain', s.rpc.ok ? `epoch ${s.rpc.epoch}` : 'unreachable'],
+        ['Proxy', s.proxy.listening ? `127.0.0.1:${s.proxy.port}${s.proxy.free ? ' (free exit)' : ''}` : 'off'],
+        ['Exit', s.exit.running ? `running (${s.exit.subscribedDevices} paid, ${s.exit.freeDevices ?? 0} free devices${s.exit.free !== 'off' ? `; free: ${s.exit.free}` : ''})` : 'off'],
+        ['Chain', s.rpc.ok ? `epoch ${s.rpc.epoch}` : 'not connected (needed for paid plans only)'],
       ].map(([k, v]) => ({ key: k, value: v })) };
     }
     if (name === 'plans') {
@@ -76,8 +79,21 @@ export class VpnDaemon {
 
   // ---- write ----
 
-  async connect({ planId = null, port = 1080 } = {}) {
+  async connect({ planId = null, exit = null, port = 1080 } = {}) {
     if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new AppError('bad_request', 'port must be 1024-65535.');
+    if (planId && exit) throw new AppError('bad_request', 'Give a plan ID or a free exit, not both.');
+    if (exit) {
+      const exitKey = this.app.exitKeyOf(exit);
+      if (this.session?.free && this.session.exitKey === exitKey) return { connected: true, already: true, free: true, port: this.session.port, exitKey };
+      await this.disconnect();
+      const { session } = await this.app.freeSession({ exitKey, port, onEvent: e => this.log(`free exit ${exitKey.slice(0, 8)}: ${e.type}${e.error ? ` (${e.error})` : ''}`) });
+      this.session = { free: true, exitKey, port, session, startedAt: Date.now() };
+      return {
+        connected: true, free: true, exitKey, proxy: `socks5h://127.0.0.1:${port}`, until: new Date(session.until).toISOString(),
+        note: 'A free exit: no payment. The admission renews by itself while the proxy runs. The operator may cap daily data.',
+        scope: 'Only apps set to use this SOCKS5 proxy go through TracVPN. Other apps, and DNS in apps without remote DNS, use your normal connection.',
+      };
+    }
     const plan = await this.app.selectPlan(planId);
     if (this.session?.planId === plan.planId) return { connected: true, already: true, port: this.session.port, planId: plan.planId };
     await this.disconnect();
@@ -95,7 +111,7 @@ export class VpnDaemon {
     const s = this.session;
     this.session = null;
     await s.session.stop();
-    return { disconnected: true, wasConnected: true, planId: s.planId };
+    return { disconnected: true, wasConnected: true, ...(s.free ? { free: true, exitKey: s.exitKey } : { planId: s.planId }) };
   }
 
   async saveExit({ name, exit }) { return { saved: saveExit(name, exit === null ? null : this.app.exitKeyOf(exit), this.app.home) }; }

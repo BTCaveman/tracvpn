@@ -9,8 +9,9 @@ TNK through Trac's native hash-lock escrow (HTLC). Your apps then reach the inte
 own computer, over end-to-end encrypted HyperDHT connections to the exit. There are no company servers and no
 accounts: your Trac wallet pays and receives refunds.
 
-> **Status: testnet only.** TracVPN needs Trac's MSB 0.3 (native HTLC). As of 2026-12-15 the public mainnet RPC does
-> not serve HTLC, so mainnet plans cannot be bought yet. The spending limit on mainnet starts at 0 TNK.
+> **Status.** Paid plans need Trac's MSB 0.3 (native HTLC). As of 2026-12-15 the public mainnet RPC does not serve
+> HTLC, so paid plans run on testnet only, and the mainnet spending limit starts at 0 TNK. **Free exits** need no
+> chain at all, so they work on mainnet now (see [Free exits](#free-exits)).
 
 **What it is not.** TracVPN is a proxy, not a system-wide VPN. Only apps you set to use the proxy go through it.
 Other apps, and DNS lookups in apps without remote DNS, use your normal connection.
@@ -131,6 +132,39 @@ What the exit enforces:
 - It limits connections per device, per plan and in total, caps handshakes from strangers, and times out idle flows.
 - It logs no destinations, secrets or payloads. It keeps byte counts per device only.
 - It keeps a ledger of the plans it admitted, so a restart does not cut paying clients off.
+
+## Free exits
+
+An operator can offer an exit **for free**: no plan, no payment, no platform fee, and no Trac RPC on either side.
+That is how TracVPN runs on mainnet before mainnet serves HTLC escrow.
+
+Client:
+
+```sh
+tracvpn info <exit key>            # shows "Free: yes, for anyone" or "by invitation"
+tracvpn connect --exit <exit key>  # SOCKS5 proxy on 127.0.0.1:1080; the admission renews itself while it runs
+```
+
+For an invite-only exit, first send the operator your **device key** (`tracvpn address`).
+
+Operator (the same rules as [Run an exit](#run-an-exit) apply: the traffic leaves from your IP address):
+
+```sh
+tracvpn config exit.free invite                 # or "open" for anyone with the exit key (default: off)
+tracvpn config exit.invites <key>,<key>         # device keys allowed when exit.free is invite
+tracvpn config exit.freeDailyGbCap 1            # per free device per UTC day (default 1 GB; "off" for none)
+tracvpn config exit.freeMaxDevices 50           # free devices at once (default 50)
+tracvpn config exit.enabled true
+tracvpn exit
+```
+
+- An exit with free access and **no prices** never contacts a Trac RPC. With prices too, it also sells plans; if the
+  RPC is down it starts free-only and says why.
+- **Invite** lets in only the device keys you listed. **Open** lets in anyone who has your exit key, so a stranger's
+  traffic leaves from your IP address. Start with invite.
+- A free admission lasts an hour and the client renews it. Removing a key, or turning `exit.free` off and restarting,
+  cuts the device off at the next sweep (within a minute).
+- Free devices get the same destination blocks, flow limits and no-logging as paying ones, plus the daily cap.
 
 ## Use with AgentHub
 

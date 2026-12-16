@@ -60,6 +60,14 @@ export class Client {
     return res;
   }
 
+  /** Join a free exit with this device key (no payment). Resolves the exit's reply: { ok, free, untilMs } or a refusal. */
+  async joinFree() {
+    const { socket, reply: res } = await this.#request({ op: 'free' }, this.opts.connectTimeoutMs);
+    socket.destroy();
+    if (res?.ok === true) this.subscription = { free: true };
+    return res;
+  }
+
   /**
    * One tunneled TCP flow. Resolves { socket, reader } ready to pipe, or rejects with err.code set to the exit's
    * refusal code. Re-joins the plan once if the exit has forgotten this device (e.g. it restarted).
@@ -70,7 +78,7 @@ export class Client {
     socket.destroy();
     if (res.code === 'not_subscribed' && !retried) {
       const sub = (await this.onRejoin?.().catch(() => null)) ?? this.subscription;
-      const again = sub ? await this.subscribe(sub).catch(() => null) : null;
+      const again = !sub ? null : sub.free ? await this.joinFree().catch(() => null) : await this.subscribe(sub).catch(() => null);
       if (again?.ok) return this.open(host, port, { retried: true });
     }
     const err = new Error(typeof res.error === 'string' ? res.error.slice(0, 200) : 'The exit refused the connection.');

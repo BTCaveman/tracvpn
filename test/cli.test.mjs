@@ -132,7 +132,7 @@ test('tracvpn CLI end to end: setup, exit, quote, guards, pay, plans, connect, r
   r = await run(op.home, ['config', 'exit.enabled', 'true']);
   assert.match(r.stdout, /Exit key: [0-9a-f]{64}/);
   r = await run(op.home, ['exit']);
-  assert.match(r.stderr, /Set at least one price/);
+  assert.match(r.stderr, /Set a price .* or offer free access/);
   r = await run(op.home, ['config', 'exit.prices.day', '0.1']);
   assert.match(r.stderr, /at least 0\.6 TNK/);
   for (const [k, v] of [['exit.prices.day', '1.5'], ['exit.prices.month', '20'], ['exit.lanClients', 'true']]) {
@@ -237,7 +237,7 @@ test('tracvpn CLI end to end: setup, exit, quote, guards, pay, plans, connect, r
   assert.equal(st.rpc.ok, true);
   assert.equal(st.plans.length, 2);
   r = await run(cl.home, ['doctor']);
-  assert.match(r.stdout, /✓ Trac RPC with native HTLC \(MSB 0\.3\): epoch 1000/);
+  assert.match(r.stdout, /✓ Trac RPC with native HTLC \(MSB 0\.3\) \(paid plans only\): epoch 1000/);
   assert.match(r.stdout, /✗ Wallet has a password/);
   assert.equal(r.code, 1);
 

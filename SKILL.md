@@ -75,10 +75,16 @@ the user, every time:
 
 `vpn_disconnect` stops the proxy. It does not end or refund the plan.
 
+**Free exits.** `vpn_exit_info` shows `free` when an exit offers free access: `open` (anyone with the key) or
+`invite` (only device keys the operator added). Then `vpn_connect` with `exit` (and no `planId`) connects with no
+payment and no Trac RPC. This is how TracVPN works on mainnet before it serves HTLC escrow. If the exit answers
+`not_invited`, give the user their device key (`tracvpn address`) to send to the operator. Free exits may cap daily
+data. Everything above about the proxy's scope still applies. Free use moves no TNK, so no money rules apply.
+
 ## Exits
 
 There is no public directory of exits yet. The user gets an exit key (64 hex characters) from an operator and can save
-it with `vpn_exit_save` under a short name. `vpn_exit_info` shows the operator's address and prices.
+it with `vpn_exit_save` under a short name. `vpn_exit_info` shows the operator's address, prices and any free access.
 
 Running an exit is the optional **exit** feature, off by default. It relays paying strangers' traffic from the user's
 internet connection, and that traffic is attributed to their IP address. Do not turn it on or suggest it; if the

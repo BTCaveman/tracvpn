@@ -66,7 +66,9 @@ export const DEFAULT_CONFIG = Object.freeze({
   rpcUrl: 'http://127.0.0.1:5170',  // a Trac MSB 0.3 node; the public mainnet RPC has no HTLC yet
   checkRpcUrl: null,                // optional second RPC an exit cross-checks reads against
   dhtBootstrap: null,               // null = the public HyperDHT bootstrap; a list only for private test networks
-  exit: { enabled: false, prices: {}, payoutAddress: null, ipv6: false, lanClients: false, quoteKeys: [], dailyGbCap: null },
+  exit: { enabled: false, prices: {}, payoutAddress: null, ipv6: false, lanClients: false, quoteKeys: [], dailyGbCap: null,
+    // Free access, no payment and no chain: off, invite (only the device keys in invites) or open (anyone with the key).
+    free: 'off', invites: [], freeDailyGbCap: 1, freeMaxDevices: 50 },
   limits: { maxPlanTnk: '50', mainnetMaxPlanTnk: '0' }, // all-in cap per plan purchase; only the owner raises it
   saved: {},                        // exits you named: { name: exitKey }
 });
@@ -113,6 +115,22 @@ export const SETTERS = {
   'exit.dailyGbCap': v => {
     if (v === 'off') return null;
     if (!/^\d{1,6}(\.\d{1,3})?$/.test(String(v)) || Number(v) <= 0) throw new Error('exit.dailyGbCap is a number of GB per plan per day, or "off".');
+    return Number(v);
+  },
+  'exit.free': v => { if (!['off', 'invite', 'open'].includes(v)) throw new Error('exit.free is off, invite (only device keys in exit.invites) or open (anyone with the exit key).'); return v; },
+  'exit.invites': v => {
+    if (v === 'off') return [];
+    const list = String(v).split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
+    if (!list.length || list.length > 1000 || !list.every(k => /^[0-9a-f]{64}$/.test(k))) throw new Error('exit.invites is a comma list of device keys (64 hex characters each, from "tracvpn address" on each device), or "off".');
+    return [...new Set(list)];
+  },
+  'exit.freeDailyGbCap': v => {
+    if (v === 'off') return 0;
+    if (!/^\d{1,6}(\.\d{1,3})?$/.test(String(v)) || Number(v) <= 0) throw new Error('exit.freeDailyGbCap is GB per free device per day, or "off" for no cap.');
+    return Number(v);
+  },
+  'exit.freeMaxDevices': v => {
+    if (!/^\d{1,5}$/.test(String(v)) || Number(v) < 1) throw new Error('exit.freeMaxDevices is a whole number, at least 1.');
     return Number(v);
   },
   'limits.maxPlanTnk': tnkCap,

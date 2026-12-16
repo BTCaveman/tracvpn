@@ -42,11 +42,11 @@ const COMMANDS = {
   exits: { usage: 'tracvpn exits [add <name> <exitKey> | remove <name>]', about: 'exits you saved by name' },
   info: { usage: 'tracvpn info <exit>', about: 'an exit\'s operator, prices and full cost of each plan' },
   buy: { usage: 'tracvpn buy <exit> --plan day|month [--max-total <TNK>] [--device <key>]... [--yes]', about: 'buy a plan (shows the full cost first; asks before paying)', opts: ['plan', 'max-total', 'max-price', 'device', 'yes'] },
-  connect: { usage: 'tracvpn connect [--plan-id <id>] [--port 1080] [--auth]', about: 'start the local SOCKS5 proxy (127.0.0.1) for your plan', opts: ['plan-id', 'port', 'auth'] },
+  connect: { usage: 'tracvpn connect [--plan-id <id> | --exit <exit>] [--port 1080] [--auth]', about: 'start the local SOCKS5 proxy (127.0.0.1) for your plan, or through a free exit', opts: ['plan-id', 'exit', 'port', 'auth'] },
   check: { usage: 'tracvpn check [--port 1080] [--auth <user:pass>]', about: 'show the IP address websites see through the running proxy', opts: ['port', 'auth'] },
   plans: { usage: 'tracvpn plans [--recover | --complete <planId> | share <planId> | add <token>]', about: 'your plans, their state and time left', opts: ['recover', 'complete'] },
   refund: { usage: 'tracvpn refund [<planId|lockId|all>] [--yes]', about: 'take back locks no exit activated (shows the amount first)', opts: ['yes'] },
-  exit: { usage: 'tracvpn exit', about: 'run an exit node (needs exit.enabled true and a price)' },
+  exit: { usage: 'tracvpn exit', about: 'run an exit node (needs exit.enabled true, and a price or free access)' },
   start: { usage: 'tracvpn start [--data <dir>]', about: 'run TracVPN as a background service for AgentHub (control API, proxy, exit)' },
   stop: { usage: 'tracvpn stop', about: 'stop the running service' },
   health: { usage: 'tracvpn health', about: 'exit 0 when the service is running' },
@@ -58,7 +58,7 @@ const COMMANDS = {
 
 const OPTIONS = {
   plan: { type: 'string' }, 'max-total': { type: 'string' }, 'max-price': { type: 'string' }, device: { type: 'string', multiple: true },
-  yes: { type: 'boolean', short: 'y' }, 'plan-id': { type: 'string' }, port: { type: 'string' }, auth: { type: 'string' },
+  yes: { type: 'boolean', short: 'y' }, 'plan-id': { type: 'string' }, exit: { type: 'string' }, port: { type: 'string' }, auth: { type: 'string' },
   recover: { type: 'boolean' }, complete: { type: 'string' }, file: { type: 'string' }, 'confirm-mainnet': { type: 'boolean' },
   json: { type: 'boolean' }, data: { type: 'string' }, help: { type: 'boolean', short: 'h' }, version: { type: 'boolean', short: 'v' },
 };
@@ -91,6 +91,7 @@ const DETAIL = {
 Shows the full cost and the refund rules first. On a terminal it asks before paying.`,
   connect: `Options:
   --plan-id <id>  which plan (default: the one in force, if there is just one)
+  --exit <exit>   connect through a free exit instead (no plan, no payment, no Trac RPC needed)
   --port <n>      local port (default 1080)
   --auth          require a random username and password on the proxy (printed), so other
                   programs on this computer cannot use your plan
@@ -181,12 +182,12 @@ const commands = {
     emit(() => {
       out(`TracVPN ${r.version}  ${r.network}${r.real ? ' (REAL TNK)' : ' (test TNK)'}  service ${r.running ? 'running' : 'not running'}`);
       out(`Wallet:  ${r.address ?? clean(r.wallet?.error)}`);
-      out(`Chain:   ${r.rpc.ok ? `connected, epoch ${r.rpc.epoch}` : `not connected: ${r.rpc.error}`}`);
+      out(`Chain:   ${r.rpc.ok ? `connected, epoch ${r.rpc.epoch}` : `not connected: ${r.rpc.error} (needed for paid plans only)`}`);
       if (r.balance !== undefined) out(`Balance: ${r.balance} TNK   (limit per plan: ${r.limitTnk} TNK)`);
       if (r.plans) out(`Plans:   ${r.plans.length} (details: tracvpn plans)`);
-      if (r.proxy) out(`Proxy:   ${r.proxy.listening ? `socks5h://127.0.0.1:${r.proxy.port}` : 'off'}`);
-      if (r.exit) out(`Exit:    ${r.exit.running ? `running, ${r.exit.subscribedDevices} devices, ${r.exit.flows} connections` : r.exit.error ? `not running: ${r.exit.error}` : 'off'}`);
-      if (!r.rpc.ok || r.wallet) note('Run "tracvpn doctor" for what to fix.');
+      if (r.proxy) out(`Proxy:   ${r.proxy.listening ? `socks5h://127.0.0.1:${r.proxy.port}${r.proxy.free ? ' (free exit)' : ''}` : 'off'}`);
+      if (r.exit) out(`Exit:    ${r.exit.running ? `running, ${r.exit.subscribedDevices} paid + ${r.exit.freeDevices ?? 0} free devices, ${r.exit.flows} connections${r.exit.paidOff ? ` (${r.exit.paidOff})` : ''}` : r.exit.error ? `not running: ${r.exit.error}` : 'off'}`);
+      if (r.wallet) note('Run "tracvpn doctor" for what to fix.');
     }, r);
   },
 
@@ -197,7 +198,7 @@ const commands = {
         out(`${c.ok ? '✓' : '✗'} ${c.check}: ${c.detail}`);
         if (c.fix) out(`    fix: ${c.fix}`);
       }
-      out(r.ok ? 'All good.' : 'Some checks failed; see the fixes above.');
+      out(r.ok ? (r.paidReady ? 'All good.' : 'Ready for free exits. Paid plans need the checks marked "paid plans only".') : 'Some checks failed; see the fixes above.');
     }, r);
     if (!r.ok) process.exitCode = EXIT.error;
   },
@@ -213,6 +214,8 @@ const commands = {
         out(`exit.enabled       ${c.exit.enabled}`);
         for (const p of Object.keys(PLANS)) out(`exit.prices.${p.padEnd(6)} ${c.exit.prices[p] ?? 'off'}`);
         out(`exit.payoutAddress ${c.exit.payoutAddress ?? 'off (the wallet)'}`);
+        out(`exit.free          ${c.exit.free ?? 'off'}${c.exit.free === 'invite' ? `  (${(c.exit.invites ?? []).length} invited device${(c.exit.invites ?? []).length === 1 ? '' : 's'}: exit.invites)` : ''}`);
+        out(`exit.freeDailyGbCap ${c.exit.freeDailyGbCap === 0 ? 'off' : `${c.exit.freeDailyGbCap ?? 1} GB per free device per day`}`);
         out(`exit.ipv6          ${c.exit.ipv6}`);
         out(`exit.lanClients    ${c.exit.lanClients}`);
         out(`exit.quoteKeys     ${c.exit.quoteKeys?.length ? c.exit.quoteKeys.join(',') : 'off'}`);
@@ -272,6 +275,10 @@ const commands = {
       out(`Exit      ${r.exitKey}`);
       out(`Operator  ${r.operator}`);
       out(`Fee       ${r.fee.bps / 100}% platform fee to ${r.fee.recipient ?? 'nobody'}`);
+      if (r.free) {
+        out(`Free      ${r.free.access === 'open' ? 'yes, for anyone' : 'by invitation (only device keys the operator added)'}${r.free.dailyGb ? `, up to ${r.free.dailyGb} GB a day` : ''}. No payment, no Trac RPC needed.`);
+        out(`          ${r.free.howTo}`);
+      }
       if (!rows.length) out('This exit sells no plans right now.');
       for (const x of rows) out(`  ${x.label.padEnd(9)} ${x.length.padEnd(7)} price ${x.priceTnk} TNK   all-in ≈ ${x.totalTnk} TNK (${x.locks} lock${x.locks > 1 ? 's' : ''})`);
       if (rows.length) out(`Buy with: tracvpn buy ${r.exitKey} --plan ${rows[0].plan}`);
@@ -321,6 +328,25 @@ const commands = {
   async connect(_args, opts) {
     const port = portArg(opts.port);
     const auth = opts.auth === undefined ? null : { user: 'tracvpn', pass: randomBytes(12).toString('base64url') };
+    if (opts.exit !== undefined) {
+      if (opts['plan-id'] !== undefined) throw usageError('Give --plan-id or --exit, not both.');
+      note('Connecting to the free exit...');
+      const { session, info } = await app.freeSession({ exitKey: opts.exit, port, auth, onEvent: e => e.type !== 'renewed' && note(e.error ? `[free exit] ${e.type}: ${e.error}` : `[free exit] ${e.type}`) });
+      const url = auth ? `socks5h://${auth.user}:${auth.pass}@127.0.0.1:${port}` : `socks5h://127.0.0.1:${port}`;
+      emit(() => {
+        out(`Proxy ready: ${url}`);
+        out(`Free exit ${info.exitKey.slice(0, 16)}… (${info.free.access === 'open' ? 'open to anyone' : 'by invitation'}${info.free.dailyGb ? `, up to ${info.free.dailyGb} GB a day` : ''}). No payment. Ctrl+C to stop.`);
+        out('');
+        out('Only apps you point at this proxy go through TracVPN; everything else uses your normal connection.');
+        out(`  curl:    curl --proxy ${url} https://example.com`);
+        out(`  Firefox: Settings > Network > Manual proxy: SOCKS Host 127.0.0.1, Port ${port}, SOCKS v5, and tick "Proxy DNS when using SOCKS v5"`);
+        out(`Check what websites see: tracvpn check --port ${port}${auth ? ` --auth ${auth.user}:${auth.pass}` : ''}`);
+      }, { proxy: url, free: true, exitKey: info.exitKey, until: new Date(session.until).toISOString() });
+      await waitForSignal();
+      note('Stopping...');
+      await session.stop();
+      return;
+    }
     const plan = await app.selectPlan(opts['plan-id'] ?? null);
     note(`Connecting to the exit for plan ${plan.planId.slice(0, 16)}… (${plan.label})`);
     const session = new PlanSession({ app, planId: plan.planId, port, auth, onEvent: e => note(sessionLine(e)) });
@@ -428,15 +454,19 @@ const commands = {
     emit(() => {
       out(`Exit running on ${r.network}.`);
       out(`Exit key:  ${r.exitKey}`);
-      out(`Paid to:   ${r.payout}${r.payout === r.claimer ? '  (this machine\'s wallet; consider exit.payoutAddress)' : ''}`);
-      out(`Prices:    ${Object.entries(r.prices).map(([p, v]) => `${p} ${v} TNK`).join(', ')}  (+${feePercent()} platform fee paid by the client)`);
+      if (plan) {
+        out(`Paid to:   ${r.payout}${r.payout === r.claimer ? '  (this machine\'s wallet; consider exit.payoutAddress)' : ''}`);
+        out(`Prices:    ${Object.entries(r.prices).map(([p, v]) => `${p} ${v} TNK`).join(', ')}  (+${feePercent()} platform fee paid by the client)`);
+      } else out(`Prices:    none${r.paidOff ? ` (${r.paidOff})` : ''}`);
+      if (r.free !== 'off') out(`Free:      ${r.free === 'open' ? 'open to anyone with the exit key' : `by invitation (${r.invites} device${r.invites === 1 ? '' : 's'} in exit.invites)`}. No payment, no chain.`);
       out(`Blocked:   this machine's addresses and networks, private ranges, ${r.ipv6 ? '' : 'all IPv6, '}mail, Windows file sharing and common P2P ports.`);
-      out(`Clients:   tracvpn buy ${r.exitKey} --plan ${plan}`);
+      if (plan) out(`Clients:   tracvpn buy ${r.exitKey} --plan ${plan}`);
+      if (r.free !== 'off') out(`Clients:   tracvpn connect --exit ${r.exitKey}`);
       out('Ctrl+C to stop.');
-    }, { exitKey: r.exitKey, payout: r.payout, prices: r.prices, network: r.network });
+    }, { exitKey: r.exitKey, payout: r.payout, prices: r.prices, network: r.network, free: r.free, ...(r.paidOff && { paidOff: r.paidOff }) });
     const summary = setInterval(() => {
       const s = r.exit.stats();
-      note(`[exit] epoch ${s.epoch ?? '?'}: ${s.subscribedDevices} devices on ${s.activePlans} plans, ${s.flows} connections, earned ${tnk(BigInt(s.earnedUnits))} TNK from ${s.claimedHere} activations`);
+      note(`[exit] epoch ${s.epoch ?? '-'}: ${s.subscribedDevices} devices on ${s.activePlans} plans, ${s.freeDevices} free devices, ${s.flows} connections, earned ${tnk(BigInt(s.earnedUnits))} TNK from ${s.claimedHere} activations`);
     }, 10 * 60_000);
     summary.unref();
     await waitForSignal();

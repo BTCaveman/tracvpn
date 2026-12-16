@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.0
+
+Free exits: no payment, no chain
+- An exit can offer free access with `exit.free invite` (only device keys in `exit.invites`) or `exit.free open`
+  (anyone with the exit key). Free devices have a daily cap (`exit.freeDailyGbCap`, default 1 GB) and a limit on how
+  many are admitted at once (`exit.freeMaxDevices`, default 50). Otherwise they get the same blocks and limits as
+  paid devices.
+- An exit with free access and no prices needs no Trac RPC. With prices, it starts free-only if the RPC is down.
+- `tracvpn connect --exit <exit>` and `vpn_connect` with `exit` connect through a free exit. The admission renews
+  itself while the proxy runs.
+- `tracvpn info` / `vpn_exit_info` show free access. `doctor` marks the RPC and balance checks as "paid plans only".
+- This is how TracVPN runs on mainnet before mainnet serves HTLC escrow.
+
 ## 0.2.0
 
 Plans and payment

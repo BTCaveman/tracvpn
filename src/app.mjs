@@ -7,6 +7,7 @@ import { dataDir, privateDir, loadConfig, loadWallet, ensureWallet, PlanStore, w
 import { loadOrCreateKeyPair, readKeyPair, keyPairFromHex, newKeyPairHex } from './keys.mjs';
 import { HtlcRail, tracConfig } from './rails/htlc.mjs';
 import { Client } from './client.mjs';
+import { FreeSession } from './session.mjs';
 import { acceptQuote, buildPlanLocks, normalizeDevices } from './subscription.mjs';
 import { Exit } from './exit.mjs';
 import { ExitPolicy } from './policy.mjs';
@@ -143,20 +144,26 @@ export class App {
     let wallet = null;
     try { wallet = await this.wallet(); add('Wallet opens', true, wallet.address); } catch (err) { add('Wallet opens', false, err.message, err.code === 'no_wallet' ? 'Run: tracvpn init' : 'Set TRACVPN_WALLET_PASSWORD_FILE to a file holding the password.'); }
     try { add('Wallet has a password', await walletNeedsPassword(this.home), 'without one, anyone who can read the wallet file can spend from it', 'Recommended: create the wallet with a password (TRACVPN_WALLET_PASSWORD_FILE before "tracvpn init").'); } catch {}
+    // The chain matters only for paid plans: free exits need no RPC and no TNK, so these do not fail the doctor.
+    const paidOnly = [];
+    const addPaid = (check, ok, detail, fix) => { add(check + ' (paid plans only)', ok, detail, fix); paidOnly.push(checks.at(-1)); };
     const rpc = await this.rpcCheck();
-    add('Trac RPC with native HTLC (MSB 0.3)', rpc.ok, rpc.ok ? `epoch ${rpc.epoch}` : rpc.error, 'Point rpcUrl at a synced MSB 0.3 node: tracvpn config rpcUrl https://<your-node>  (see README "Get a Trac node").');
+    addPaid('Trac RPC with native HTLC (MSB 0.3)', rpc.ok, rpc.ok ? `epoch ${rpc.epoch}` : rpc.error, 'Point rpcUrl at a synced MSB 0.3 node: tracvpn config rpcUrl https://<your-node>  (see README "Get a Trac node"). Free exits work without it.');
     if (wallet && rpc.ok) {
       try {
         const bal = await this.rail(wallet).balance();
-        add('Wallet has TNK', bal > 0n, `${tnk(bal)} TNK`, `Send ${c.network} TNK to ${wallet.address} (see README "Get test TNK").`);
-      } catch (err) { add('Wallet has TNK', false, err.message); }
+        addPaid('Wallet has TNK', bal > 0n, `${tnk(bal)} TNK`, `Send ${c.network} TNK to ${wallet.address} (see README "Get test TNK").`);
+      } catch (err) { addPaid('Wallet has TNK', false, err.message); }
     }
     if (c.exit.enabled) {
       const priced = Object.keys(c.exit.prices).filter(p => Object.hasOwn(PLANS, p));
-      add('Exit has a price', priced.length > 0, priced.join(', ') || 'none', 'tracvpn config exit.prices.day 1.5');
+      const freeOn = c.exit.free === 'open' || c.exit.free === 'invite';
+      add('Exit has a price or free access', priced.length > 0 || freeOn, [priced.join(', '), freeOn ? `free (${c.exit.free})` : ''].filter(Boolean).join(', ') || 'none', 'tracvpn config exit.prices.day 1.5   or   tracvpn config exit.free open');
+      if (c.exit.free === 'invite') add('Free exit has invites', (c.exit.invites ?? []).length > 0, `${(c.exit.invites ?? []).length} device(s)`, 'tracvpn config exit.invites <device key>[,<device key>...]');
+      if (priced.length && freeOn && !rpc.ok) add('Exit can sell plans', false, 'no Trac RPC: the exit runs free access only', 'Set rpcUrl to sell plans too.');
       add('Exit payout address', !c.exit.payoutAddress || prefixOf(c.exit.payoutAddress) === tracConfig(c.network).addressPrefix, c.exit.payoutAddress ?? 'the exit wallet (consider a separate payout address)', 'tracvpn config exit.payoutAddress <address on this network>');
     }
-    return { ok: checks.every(x => x.ok), checks };
+    return { ok: checks.every(x => x.ok || paidOnly.includes(x)), paidReady: paidOnly.every(x => x.ok), checks };
   }
 
   // ---- exits and quotes ----
@@ -176,7 +183,13 @@ export class App {
     if (!isAddress(res.operator, prefix)) throw new AppError('wrong_network', `This exit is not on ${c.network}, or sent a malformed operator address.`);
     const prices = {};
     for (const p of Object.keys(PLANS)) if (typeof res.prices?.[p] === 'string' && AMOUNT.test(res.prices[p])) prices[p] = res.prices[p];
-    return { exitKey, operator: res.operator, prices, fee: { bps: Number(res.fee?.bps) || 0, recipient: isAddress(res.fee?.recipient) ? res.fee.recipient : null }, epoch: /^\d{1,19}$/.test(res.epoch ?? '') ? res.epoch : null, quotes: res.quotes ?? {} };
+    const access = ['open', 'invite'].includes(res.free?.access) ? res.free.access : null;
+    const free = access && {
+      access, sessionMinutes: Number.isInteger(res.free.sessionMinutes) && res.free.sessionMinutes > 0 ? res.free.sessionMinutes : null,
+      dailyGb: Number.isFinite(res.free.dailyBytes) && res.free.dailyBytes > 0 ? Math.round(res.free.dailyBytes / 1e7) / 100 : null,
+      howTo: access === 'open' ? `Free for anyone: tracvpn connect --exit ${exitKey}` : `Free by invitation: give the operator your device key (tracvpn address), then: tracvpn connect --exit ${exitKey}`,
+    };
+    return { exitKey, operator: res.operator, prices, fee: { bps: Number(res.fee?.bps) || 0, recipient: isAddress(res.fee?.recipient) ? res.fee.recipient : null }, epoch: /^\d{1,19}$/.test(res.epoch ?? '') ? res.epoch : null, quotes: res.quotes ?? {}, free: free || null };
   }
 
   /**
@@ -429,7 +442,7 @@ export class App {
     if (pool.length === 0) {
       throw new AppError('no_plan', plans.length
         ? 'None of your plans can be used now (see: tracvpn plans). Buy one with: tracvpn buy <exit> --plan day'
-        : 'You have no plan. Buy one with: tracvpn buy <exit> --plan day');
+        : 'You have no plan. Buy one with: tracvpn buy <exit> --plan day, or use a free exit: tracvpn connect --exit <exit>');
     }
     if (pool.length > 1) {
       throw new AppError('ambiguous', `Several plans can be used; choose one with --plan-id: ${pool.map(p => `${p.planId} (${p.plan}, ${p.state})`).join(', ')}`, { choices: pool.map(p => p.planId) });
@@ -513,26 +526,56 @@ export class App {
       throw new AppError('exit_off', 'Running an exit sends other people\'s traffic out from this machine\'s internet connection, and it can be attributed to you. '
         + 'Only do this where you are allowed to (your ISP, host and local law). To turn it on: tracvpn config exit.enabled true');
     }
-    const prices = Object.fromEntries(Object.entries(c.exit.prices).filter(([p]) => Object.hasOwn(PLANS, p)));
-    if (Object.keys(prices).length === 0) throw new AppError('no_price', 'Set at least one price first, e.g. tracvpn config exit.prices.day 1.5');
+    let prices = Object.fromEntries(Object.entries(c.exit.prices).filter(([p]) => Object.hasOwn(PLANS, p)));
+    const freeAccess = ['open', 'invite'].includes(c.exit.free) ? c.exit.free : 'off';
+    if (Object.keys(prices).length === 0 && freeAccess === 'off') {
+      throw new AppError('no_price', 'Set a price (tracvpn config exit.prices.day 1.5) or offer free access (tracvpn config exit.free open, or invite).');
+    }
     const wallet = await this.wallet();
     const prefix = tracConfig(c.network).addressPrefix;
     const payout = c.exit.payoutAddress ?? wallet.address;
     if (!isAddress(payout, prefix)) throw new AppError('bad_config', `exit.payoutAddress is not a ${c.network} address.`);
-    const rail = this.rail(wallet, c.rpcUrl, { confirmTimeoutMs: 150_000 });
-    const checkRail = c.checkRpcUrl ? this.rail(null, c.checkRpcUrl) : null;
-    try { await rail.currentEpoch(); if (checkRail) await checkRail.currentEpoch(); } catch (err) {
-      throw new AppError('rpc', `The Trac RPC (${c.network}) cannot serve plans: ${err.message}`);
+    let rail = null, checkRail = null, paidOff = null;
+    if (Object.keys(prices).length) {
+      rail = this.rail(wallet, c.rpcUrl, { confirmTimeoutMs: 150_000 });
+      checkRail = c.checkRpcUrl ? this.rail(null, c.checkRpcUrl) : null;
+      try { await rail.currentEpoch(); if (checkRail) await checkRail.currentEpoch(); } catch (err) {
+        if (freeAccess === 'off') throw new AppError('rpc', `The Trac RPC (${c.network}) cannot serve plans: ${err.message}`);
+        // Free access needs no chain: run free only, and say why plans are off.
+        paidOff = `paid plans off: the Trac RPC (${c.network}) cannot serve them (${clean(err.message, 120)})`;
+        log(paidOff);
+        rail = null; checkRail = null; prices = {};
+      }
     }
     const keyPair = loadOrCreateKeyPair(this.exitKeyFile());
     const dht = this.makeDht();
     const exit = new Exit({
       dht, keyPair, rail, checkRail, operator: payout, prices, quoteKeys: c.exit.quoteKeys ?? [],
       policy: new ExitPolicy({ ipv6: c.exit.ipv6 === true }), ledgerFile: join(this.home, 'exit-ledger.json'),
-      options: { maxBytesPerPlanPerDay: c.exit.dailyGbCap ? Math.round(c.exit.dailyGbCap * 1e9) : 0, shareLocalAddress: c.exit.lanClients === true }, log,
+      options: { maxBytesPerPlanPerDay: c.exit.dailyGbCap ? Math.round(c.exit.dailyGbCap * 1e9) : 0, shareLocalAddress: c.exit.lanClients === true },
+      free: { access: freeAccess, invites: c.exit.invites ?? [], maxDevices: Number(c.exit.freeMaxDevices) || 50,
+        maxBytesPerDevicePerDay: c.exit.freeDailyGbCap === 0 ? 0 : Math.round((Number(c.exit.freeDailyGbCap) || 1) * 1e9) }, log,
     });
     try { await exit.start(); } catch (err) { await dht.destroy({ force: true }).catch(() => {}); throw err; }
-    return { exit, dht, exitKey: keyPair.publicKey.toString('hex'), payout, claimer: wallet.address, prices, network: c.network, ipv6: c.exit.ipv6 === true };
+    return { exit, dht, exitKey: keyPair.publicKey.toString('hex'), payout, claimer: wallet.address, prices, network: c.network, ipv6: c.exit.ipv6 === true,
+      free: freeAccess, invites: (c.exit.invites ?? []).length, ...(paidOff && { paidOff }) };
+  }
+
+  /** Connect to a free exit: checks it offers free access, then joins with this device's key. Returns the session. */
+  async freeSession({ exitKey, port = 1080, auth = null, onEvent = () => {} }) {
+    const info = await this.exitInfo(exitKey);
+    if (!info.free) {
+      throw new AppError('not_free', Object.keys(info.prices).length
+        ? `This exit has no free access; it sells plans (${Object.entries(info.prices).map(([p, v]) => `${p} ${v} TNK`).join(', ')}). See: tracvpn info ${info.exitKey}`
+        : 'This exit offers no free access.');
+    }
+    const session = new FreeSession({ app: this, exitKey: info.exitKey, port, auth, onEvent });
+    try { await session.start(); } catch (err) {
+      const code = err.code === 'not_invited' ? 'not_invited' : err.code === 'full' ? 'full' : 'refused';
+      throw new AppError(code, code === 'not_invited'
+        ? `${err.message} Your device key: ${this.deviceKey().publicKey.toString('hex')}` : err.message);
+    }
+    return { session, info };
   }
 
   // ---- refunds ----
