@@ -1,6 +1,6 @@
-<img src="assets/icon.svg" width="72" alt="VPN TNK icon: a tank with a keyhole on its turret">
+<img src="assets/icon.svg" width="72" alt="TracVPN icon: railroad tracks">
 
-# VPN TNK
+# TracVPN
 
 > Community app on Trac Network. It is not made by, or affiliated with, Trac Systems.
 
@@ -30,7 +30,7 @@ servers or accounts in between.
 ## Safety
 
 **Exit operators**
-- An exit is off until `vpntnk config exit.enabled true`. It forwards other people's traffic from your internet
+- An exit is off until `tracvpn config exit.enabled true`. It forwards other people's traffic from your internet
   connection, so only run one where you are allowed to.
 - It never connects to private, loopback, link-local, CGNAT, multicast, reserved or cloud-metadata addresses
   (IPv4 and IPv6, including IPv4-mapped, NAT64, 6to4 and Teredo forms), nor to its own public address.
@@ -43,11 +43,11 @@ servers or accounts in between.
 **Clients**
 - The SOCKS proxy listens only on 127.0.0.1 or ::1.
 
-**Local data** (`~/.vpn-tnk`, or `$VPNTNK_HOME`)
+**Local data** (`~/.tracvpn`, or `$TRACVPN_HOME`)
 - The folder is 0700 and every file is 0600.
 - Plan secrets are encrypted at rest with a key derived from the wallet.
 - Key files that other users can read are refused.
-- Set `VPNTNK_WALLET_PASSWORD` to password-protect the wallet. Back up `~/.vpn-tnk/wallet/keypair.json`.
+- Set `TRACVPN_WALLET_PASSWORD` to password-protect the wallet. Back up `~/.tracvpn/wallet/keypair.json`.
 
 ## Use (testnet)
 
@@ -55,28 +55,28 @@ You need a Trac MSB 0.3 RPC node for testnet. Run your own, bound to localhost o
 
 ```sh
 cd node_modules/trac-msb
-node msb.mjs --stores-directory ~/.vpn-tnk/msb-testnet --rpc --host 127.0.0.1 --port 5170 --network testnet
+node msb.mjs --stores-directory ~/.tracvpn/msb-testnet --rpc --host 127.0.0.1 --port 5170 --network testnet
 ```
 
 Then:
 
 ```sh
-vpntnk init                                   # wallet + device key (prints your testtrac1… address)
+tracvpn init                                   # wallet + device key (prints your testtrac1… address)
 
 # exit operator
-vpntnk config exit.prices.day 1.5
-vpntnk config exit.prices.month 20
-vpntnk config exit.enabled true
-vpntnk exit                                   # prints the exit key to give clients
+tracvpn config exit.prices.day 1.5
+tracvpn config exit.prices.month 20
+tracvpn config exit.enabled true
+tracvpn exit                                   # prints the exit key to give clients
 
 # client
-vpntnk info <exit key>
-vpntnk buy <exit key> --plan day --max-price 2          # shows the cost, pays nothing
-vpntnk buy <exit key> --plan day --max-price 2 --yes    # pays and activates
-vpntnk connect --port 1080
+tracvpn info <exit key>
+tracvpn buy <exit key> --plan day --max-price 2          # shows the cost, pays nothing
+tracvpn buy <exit key> --plan day --max-price 2 --yes    # pays and activates
+tracvpn connect --port 1080
 curl --socks5-hostname 127.0.0.1:1080 https://example.com
-vpntnk plans
-vpntnk refund <lock id>                       # only for a plan the exit never activated
+tracvpn plans
+tracvpn refund <lock id>                       # only for a plan the exit never activated
 ```
 
 ## Development

@@ -1,5 +1,5 @@
-// The real vpntnk CLI as child processes, on this machine only: a private HyperDHT testnet on 127.0.0.1 and the mock
-// MSB served over HTTP on 127.0.0.1. Each "machine" gets its own VPNTNK_HOME in a temp folder.
+// The real tracvpn CLI as child processes, on this machine only: a private HyperDHT testnet on 127.0.0.1 and the mock
+// MSB served over HTTP on 127.0.0.1. Each "machine" gets its own TRACVPN_HOME in a temp folder.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -13,7 +13,7 @@ import createTestnet from 'hyperdht/testnet.js';
 import { mockMsb } from './mock-msb.mjs';
 import { units } from '../src/units.mjs';
 
-const BIN = join(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'vpntnk.mjs');
+const BIN = join(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'tracvpn.mjs');
 
 function serveMock(msb) {
   const server = http.createServer(async (req, res) => {
@@ -29,7 +29,7 @@ function serveMock(msb) {
 
 function run(homeDir, args, { timeoutMs = 60_000 } = {}) {
   return new Promise(resolve => {
-    const child = spawn(process.execPath, [BIN, ...args], { env: { ...process.env, VPNTNK_HOME: homeDir, VPNTNK_WALLET_PASSWORD: '' } });
+    const child = spawn(process.execPath, [BIN, ...args], { env: { ...process.env, TRACVPN_HOME: homeDir, TRACVPN_WALLET_PASSWORD: '' } });
     let stdout = '', stderr = '';
     child.stdout.on('data', d => { stdout += d; });
     child.stderr.on('data', d => { stderr += d; });
@@ -40,7 +40,7 @@ function run(homeDir, args, { timeoutMs = 60_000 } = {}) {
 
 // Start a long-running command; resolves once a stdout line matches `ready`.
 function start(homeDir, args, ready) {
-  const child = spawn(process.execPath, [BIN, ...args], { env: { ...process.env, VPNTNK_HOME: homeDir, VPNTNK_WALLET_PASSWORD: '' } });
+  const child = spawn(process.execPath, [BIN, ...args], { env: { ...process.env, TRACVPN_HOME: homeDir, TRACVPN_WALLET_PASSWORD: '' } });
   let stdout = '', stderr = '';
   const exited = new Promise(resolve => child.on('close', code => resolve({ code, stdout, stderr })));
   const up = new Promise((resolve, reject) => {
@@ -72,7 +72,7 @@ function socksRep(port, host, dstPort) {
 
 const freePort = () => new Promise(r => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); });
 
-test('vpntnk CLI end to end: init, run an exit, info, quote, pay, plans, connect, refusals', { timeout: 240_000 }, async t => {
+test('tracvpn CLI end to end: init, run an exit, info, quote, pay, plans, connect, refusals', { timeout: 240_000 }, async t => {
   const testnet = await createTestnet(3, { host: '127.0.0.1' });
   t.after(() => testnet.destroy());
   const msb = mockMsb({ epoch: 1000n });
@@ -81,7 +81,7 @@ test('vpntnk CLI end to end: init, run an exit, info, quote, pay, plans, connect
   const rpcUrl = `http://127.0.0.1:${rpc.address().port}`;
   const boot = testnet.bootstrap.map(b => `${b.host}:${b.port}`).join(',');
 
-  const root = mkdtempSync(join(tmpdir(), 'vpntnk-cli-'));
+  const root = mkdtempSync(join(tmpdir(), 'tracvpn-cli-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const opHome = join(root, 'operator');
   const clHome = join(root, 'client');

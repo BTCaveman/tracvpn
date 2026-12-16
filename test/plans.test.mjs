@@ -61,7 +61,7 @@ test('metadata round-trips and canonicalizes device keys', () => {
 test('metadata rejects stretched plans, foreign tags, extra fields, bad devices', () => {
   const enc = obj => Buffer.from(JSON.stringify(obj)).toString('hex');
   const d = [dev()];
-  const good = { t: 'vpntnk/1', plan: 'day', s: '5', p: 480, d };
+  const good = { t: 'tracvpn/1', plan: 'day', s: '5', p: 480, d };
   assert.ok(decodeMetadata(enc(good)));
   assert.equal(decodeMetadata(enc({ ...good, p: 14_400 })), null);         // day lock claiming a month
   assert.equal(decodeMetadata(enc({ ...good, t: 'gig/1' })), null);

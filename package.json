@@ -1,7 +1,7 @@
 {
-  "name": "vpn-tnk",
+  "name": "tracvpn",
   "version": "0.1.0",
-  "description": "VPN TNK: a peer-to-peer VPN on Trac Network. Day and month plans paid in TNK through native HTLC escrow, tunnels over HyperDHT. Community app, not made by Trac Systems.",
+  "description": "TracVPN: a peer-to-peer VPN on Trac Network. Day and month plans paid in TNK through native HTLC escrow, tunnels over HyperDHT. Community app, not made by Trac Systems.",
   "private": true,
   "type": "module",
   "license": "MIT",
@@ -25,11 +25,11 @@
     }
   },
   "bin": {
-    "vpntnk": "./bin/vpntnk.mjs"
+    "tracvpn": "./bin/tracvpn.mjs"
   },
-  "homepage": "https://github.com/BTCaveman/vpn-tnk",
+  "homepage": "https://github.com/BTCaveman/tracvpn",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/BTCaveman/vpn-tnk.git"
+    "url": "git+https://github.com/BTCaveman/tracvpn.git"
   }
 }

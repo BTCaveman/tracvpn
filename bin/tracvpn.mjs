@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// vpntnk: peer-to-peer VPN on Trac. Plans are paid in TNK through native HTLC escrow; traffic runs over HyperDHT.
+// tracvpn: peer-to-peer VPN on Trac. Plans are paid in TNK through native HTLC escrow; traffic runs over HyperDHT.
 import { parseArgs } from 'node:util';
 import { join } from 'node:path';
 import DHT from 'hyperdht';
@@ -14,30 +14,30 @@ import { PLANS, quote, windowOf } from '../src/plans.mjs';
 import { units, tnk, parseUnits } from '../src/units.mjs';
 import { FEE_BPS, feePercent, prefixOf } from '../src/fee.mjs';
 
-const HELP = `vpntnk — peer-to-peer VPN on Trac Network
+const HELP = `tracvpn — peer-to-peer VPN on Trac Network
 
-  vpntnk init                                   create this machine's wallet and device key
-  vpntnk address                                show the wallet address, device key and exit key
-  vpntnk balance                                TNK balance of the wallet
-  vpntnk config [<key> <value>]                 show settings, or set one
-  vpntnk exit                                   run an exit node (needs exit.enabled true and a price)
-  vpntnk info <exitKey>                         an exit's operator, prices and fee
-  vpntnk buy <exitKey> --plan day|month --max-price <TNK> [--yes]
-                                              pay for a plan (shows the cost; pays only with --yes)
-  vpntnk connect [--lock <lockId>] [--port 1080]
-                                              start the local SOCKS5 proxy (127.0.0.1) through your plan's exit
-  vpntnk plans                                  your plans and their state on chain
-  vpntnk refund <lockId>                        take back a plan the exit never activated (after ~1 hour)
+  tracvpn init                                   create this machine's wallet and device key
+  tracvpn address                                show the wallet address, device key and exit key
+  tracvpn balance                                TNK balance of the wallet
+  tracvpn config [<key> <value>]                 show settings, or set one
+  tracvpn exit                                   run an exit node (needs exit.enabled true and a price)
+  tracvpn info <exitKey>                         an exit's operator, prices and fee
+  tracvpn buy <exitKey> --plan day|month --max-price <TNK> [--yes]
+                                                 pay for a plan (shows the cost; pays only with --yes)
+  tracvpn connect [--lock <lockId>] [--port 1080]
+                                                 start the local SOCKS5 proxy (127.0.0.1) through your plan's exit
+  tracvpn plans                                  your plans and their state on chain
+  tracvpn refund <lockId>                        take back a plan the exit never activated (after ~1 hour)
 
 Settings: network (testnet|mainnet), rpcUrl, exit.enabled, exit.prices.day, exit.prices.month, dhtBootstrap
-Data: ${dataDir()}  (set VPNTNK_HOME to change; VPNTNK_WALLET_PASSWORD if the wallet has a password)`;
+Data: ${dataDir()}  (set TRACVPN_HOME to change; TRACVPN_WALLET_PASSWORD if the wallet has a password)`;
 
 const HEX32 = /^[0-9a-f]{64}$/;
 const out = (...a) => console.log(...a);
 
 function exitKeyArg(v) {
   const k = String(v ?? '').toLowerCase();
-  if (!HEX32.test(k)) throw new Error('Give the exit key as 64 hex characters (from "vpntnk exit" on the exit machine).');
+  if (!HEX32.test(k)) throw new Error('Give the exit key as 64 hex characters (from "tracvpn exit" on the exit machine).');
   return k;
 }
 
@@ -102,7 +102,7 @@ const commands = {
 
   async config(args) {
     if (args.length === 0) { out(JSON.stringify(loadConfig(), null, 2)); return; }
-    if (args.length !== 2) throw new Error('Usage: vpntnk config <key> <value>');
+    if (args.length !== 2) throw new Error('Usage: tracvpn config <key> <value>');
     out(JSON.stringify(setConfig(args[0], args[1]), null, 2));
   },
 
@@ -110,10 +110,10 @@ const commands = {
     const config = loadConfig();
     if (config.exit.enabled !== true) {
       throw new Error('Running an exit sends other people\'s traffic out from this machine\'s internet connection. '
-        + 'Only do this where you are allowed to. To turn it on: vpntnk config exit.enabled true');
+        + 'Only do this where you are allowed to. To turn it on: tracvpn config exit.enabled true');
     }
     const prices = Object.fromEntries(Object.entries(config.exit.prices).filter(([p]) => Object.hasOwn(PLANS, p)));
-    if (Object.keys(prices).length === 0) throw new Error('Set at least one price first, e.g. vpntnk config exit.prices.day 1.5');
+    if (Object.keys(prices).length === 0) throw new Error('Set at least one price first, e.g. tracvpn config exit.prices.day 1.5');
     const wallet = await loadWallet(config.network);
     const rail = railFor(config, wallet);
     try { await rail.currentEpoch(); } catch (err) {
@@ -124,7 +124,7 @@ const commands = {
     const exit = new Exit({ dht, keyPair, rail, operator: wallet.address, prices, policy: new ExitPolicy() });
     await exit.start();
     out(`Exit running on ${config.network}.`);
-    out(`Exit key: ${keyPair.publicKey.toString('hex')}   (clients: vpntnk buy <exit key> ...)`);
+    out(`Exit key: ${keyPair.publicKey.toString('hex')}   (clients: tracvpn buy <exit key> ...)`);
     out(`Paid to:  ${wallet.address}`);
     out(`Prices:   ${Object.entries(prices).map(([p, v]) => `${p} ${v} TNK`).join(', ')}  (+${feePercent()} platform fee paid by the client)`);
     out('Blocked:  private and local networks, this machine\'s public address, mail ports 25/465/587. Ctrl+C to stop.');
@@ -190,10 +190,10 @@ const commands = {
       const res = await client.subscribe({ lockId, secret: built.secret });
       if (res.ok) {
         store.put(lockId, { ...record, state: 'active' });
-        out(`Active until epoch ${res.cutoffEpoch}. Start the proxy with: vpntnk connect`);
+        out(`Active until epoch ${res.cutoffEpoch}. Start the proxy with: tracvpn connect`);
       } else {
         out(`Not activated yet: ${res.error}`);
-        out('Your TNK is safe in escrow: retry with "vpntnk connect", or after the claim window run "vpntnk refund ' + lockId + '".');
+        out('Your TNK is safe in escrow: retry with "tracvpn connect", or after the claim window run "tracvpn refund ' + lockId + '".');
       }
     });
   },
@@ -206,7 +206,7 @@ const commands = {
     let lockId = opts.lock ? lockIdArg(opts.lock) : null;
     if (!lockId) {
       const mine = Object.entries(all).filter(([, r]) => r.network === config.network && r.state !== 'refunded');
-      if (mine.length === 0) throw new Error('No plan found. Buy one with: vpntnk buy <exit key> --plan day --max-price <TNK>');
+      if (mine.length === 0) throw new Error('No plan found. Buy one with: tracvpn buy <exit key> --plan day --max-price <TNK>');
       lockId = mine[mine.length - 1][0];
     }
     const record = all[lockId];
@@ -286,7 +286,7 @@ async function main(argv) {
   });
   const [cmd, ...rest] = positionals;
   if (!cmd || values.help || cmd === 'help') { out(HELP); return; }
-  if (!Object.hasOwn(commands, cmd)) throw new Error(`Unknown command "${cmd}". Run: vpntnk help`);
+  if (!Object.hasOwn(commands, cmd)) throw new Error(`Unknown command "${cmd}". Run: tracvpn help`);
   await commands[cmd](rest, values);
 }
 

@@ -1,4 +1,4 @@
-// Local data: ~/.vpn-tnk (or $VPNTNK_HOME). Everything is owner-only: the folder is 0700, files are 0600 and written
+// Local data: ~/.tracvpn (or $TRACVPN_HOME). Everything is owner-only: the folder is 0700, files are 0600 and written
 // atomically. Plan secrets (lock preimages) are encrypted at rest with a key derived from the wallet, like Gib Job's
 // escrow vault, so they are not left in plain text even when the wallet file has no password.
 import { mkdirSync, chmodSync, readFileSync, writeFileSync, renameSync, existsSync, linkSync, mkdtempSync, rmSync } from 'node:fs';
@@ -8,7 +8,7 @@ import sodium from 'sodium-native';
 import { exportWallet, importFromFile, WalletProvider } from 'trac-wallet';
 import { tracConfig } from './rails/htlc.mjs';
 
-export const dataDir = () => process.env.VPNTNK_HOME || join(homedir(), '.vpn-tnk');
+export const dataDir = () => process.env.TRACVPN_HOME || join(homedir(), '.tracvpn');
 
 export function privateDir(path) {
   mkdirSync(path, { recursive: true, mode: 0o700 });
@@ -81,7 +81,7 @@ export function setConfig(key, value, home = dataDir()) {
 // ---- wallet (same key on testnet as testtrac1… and on mainnet as trac1…) ----
 
 const walletFile = home => join(home, 'wallet', 'keypair.json');
-const walletPassword = () => Buffer.from(process.env.VPNTNK_WALLET_PASSWORD ?? '');
+const walletPassword = () => Buffer.from(process.env.TRACVPN_WALLET_PASSWORD ?? '');
 
 async function onNetwork(wallet, network) {
   const { addressPrefix } = tracConfig(network);
@@ -94,7 +94,7 @@ export async function loadWallet(network, home = dataDir()) {
   try {
     return await onNetwork(await importFromFile(walletFile(home), walletPassword(), addressPrefix), network);
   } catch {
-    throw new Error('Could not open the wallet. Run "vpntnk init" first, and set VPNTNK_WALLET_PASSWORD if the wallet has one.');
+    throw new Error('Could not open the wallet. Run "tracvpn init" first, and set TRACVPN_WALLET_PASSWORD if the wallet has one.');
   }
 }
 
@@ -117,7 +117,7 @@ export async function ensureWallet(network, home = dataDir()) {
 
 // ---- encrypted plan store ----
 
-const CONTEXT = Buffer.from('vpn-tnk/plans-at-rest/v1');
+const CONTEXT = Buffer.from('tracvpn/plans-at-rest/v1');
 const NONCE = sodium.crypto_aead_xchacha20poly1305_ietf_NPUBBYTES;
 const ABYTES = sodium.crypto_aead_xchacha20poly1305_ietf_ABYTES;
 

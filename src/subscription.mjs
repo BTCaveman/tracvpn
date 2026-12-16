@@ -15,7 +15,7 @@ import { PLANS, planById, windowOf, MAX_DEVICES, MIN_CLAIM_MARGIN_EPOCHS, MAX_ST
 import { feeUnits, feeRecipientFor, FEE_RECIPIENTS, prefixOf } from './fee.mjs';
 import { units, parseUnits } from './units.mjs';
 
-export const METADATA_TAG = 'vpntnk/1';
+export const METADATA_TAG = 'tracvpn/1';
 const HEX32 = /^[0-9a-f]{64}$/;
 const EPOCH = /^\d{1,19}$/;
 const MAX_METADATA_BYTES = 1024; // HTLC_METADATA_MAX_BYTE_LENGTH in trac-msb

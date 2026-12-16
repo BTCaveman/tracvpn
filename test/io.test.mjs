@@ -76,7 +76,7 @@ test('SOCKS5 handshake: domain, IPv4, IPv6, and the proper refusals', async () =
 });
 
 test('key files are owner-only, stable across loads, and refused when others can read them', t => {
-  const dir = mkdtempSync(join(tmpdir(), 'vpntnk-keys-'));
+  const dir = mkdtempSync(join(tmpdir(), 'tracvpn-keys-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const file = join(dir, 'nested', 'device.json');
   const a = loadOrCreateKeyPair(file);
