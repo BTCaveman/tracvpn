@@ -170,7 +170,10 @@ export class EthTapRail {
       let gas;
       try {
         gas = toBigInt(await this.rpc.call('eth_estimateGas', [{ from: this.address, to, data }]));
+        // Never below the limit measured on the mainnet contract: a public RPC once estimated 22,368 gas for a claim that
+        // needs ~93,000, and the claim ran out of gas. Only the gas used is paid, so a higher limit costs nothing.
         gas = gas * 5n / 4n + 10_000n;
+        if (fallbackGas && gas < fallbackGas) gas = fallbackGas;
       } catch (err) {
         if (err instanceof RpcError) throw new Error(`${label} would fail on chain: ${revertText(err)}`);
         gas = fallbackGas;

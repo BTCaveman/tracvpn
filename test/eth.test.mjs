@@ -12,7 +12,7 @@ import DHT from 'hyperdht';
 import { App } from '../src/app.mjs';
 import { PlanSession } from '../src/session.mjs';
 import { Exit } from '../src/exit.mjs';
-import { EthTapRail } from '../src/rails/eth.mjs';
+import { EthTapRail, GAS } from '../src/rails/eth.mjs';
 import { EthRpc, RpcError } from '../src/eth/rpc.mjs';
 import { NETWORKS, BLOCKS_PER_EPOCH } from '../src/networks.mjs';
 import { setConfig, loadConfig, ethWalletFile } from '../src/store.mjs';
@@ -153,7 +153,12 @@ test('rail: approve, lock (id from the receipt), read with md, claim, refund; th
   assert.equal((await rail.get(lockId, { md: 'aa' })).metadata, null, 'md that does not match counterpartyHash is dropped');
   await assert.rejects(exitRail.claim({ lockId, preimage: randomBytes(32).toString('hex') }), /wrong secret/);
   await assert.rejects(rail.refund({ lockId }), /refund time has not come/);
-  await exitRail.claim({ lockId, preimage: secret });
+  // A public RPC once estimated 22,368 gas for a claim that needs ~93,000 (it ran out of gas on mainnet): the limit
+  // never goes below the one measured on the mainnet contract.
+  chain.state.estimate = 22_368n;
+  const { tx: claimTx } = await exitRail.claim({ lockId, preimage: secret });
+  delete chain.state.estimate;
+  assert.ok(chain.state.txs.get(claimTx).gas >= GAS.claim, 'claim gas limit is at least the measured limit');
   assert.equal(chain.tapOf(operator), TAP(10), 'the TAP goes to the claimant, the exit only paid gas');
   assert.equal((await rail.get(lockId)).status, 'CLAIMED');
   const s2 = randomBytes(32).toString('hex');
