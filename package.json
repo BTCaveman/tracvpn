@@ -15,7 +15,7 @@
     "@modelcontextprotocol/sdk": "1.32.2",
     "@noble/curves": "1.9.7",
     "@noble/hashes": "1.8.2",
-    "b4a": "1.8.1",
+    "b4a": "1.9.1",
     "hyperdht": "6.29.6",
     "sodium-native": "5.2.2",
     "trac-crypto-api": "0.1.8",
