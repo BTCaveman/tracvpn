@@ -60,11 +60,15 @@ jobs:
         run: cargo fetch --locked
       - name: Test the helper
         env:
-          CARGO_NET_OFFLINE: 'true'
+          # Offline except on Windows: there tun's build script runs `cargo metadata` in its own package, which
+          # needs that package's dev-dependencies and fails offline. Cargo.lock still pins the helper's own build.
+          CARGO_NET_OFFLINE: ${{ runner.os == 'Windows' && 'false' || 'true' }}
         run: cargo test --locked --target ${{ matrix.target }}
       - name: Build the release executable
         env:
-          CARGO_NET_OFFLINE: 'true'
+          # Offline except on Windows: there tun's build script runs `cargo metadata` in its own package, which
+          # needs that package's dev-dependencies and fails offline. Cargo.lock still pins the helper's own build.
+          CARGO_NET_OFFLINE: ${{ runner.os == 'Windows' && 'false' || 'true' }}
         run: cargo build --release --locked --target ${{ matrix.target }}
       - name: Read the archive name from the manifest
         id: asset
