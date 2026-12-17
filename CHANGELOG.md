@@ -1,44 +1,156 @@
 # Changelog
 
-## 0.6.1
+## 0.7.0
 
-- **Exits online:** AgentHub's TracVPN page shows how many exits are listed in the directory right now, and so does
-  the dashboard's Connection page. TracVPN only looks the number up, every 10 minutes; it announces nothing, so it
-  never shows your computer to anyone. People who use TracVPN without running a listed exit are not counted, so
-  their IP addresses stay private.
+This release is built on 0.4.0 and replaces 0.5.0 to 0.6.1. It moves paid plans to TAP on Ethereum (Trac stays
+available) and adds Everything mode, its own dashboard, exit load, test-before-paying and escrow track records. Not
+carried over from 0.5.0 to 0.6.1: dollar prices through Gator (`usd.*`, `exit.pricesUsd.*`, `vpn_usd`), the agent
+spending windows (`agentSpend.*`, `tracvpn spend`, `vpn_spend`), directory deposits (`bondTnk`,
+`directory.minBondTnk`), the 0.6.0 dashboard (`tracvpn open`, `dashboard.port`; this release has `tracvpn dashboard`)
+and the exits-online count. Settings left over from those versions are ignored. Spending here is bounded by the
+per-plan limits (`limits.*`) and an exact confirmed total for every payment.
 
-## 0.6.0
+- Paid plans now test two HTTPS destinations through the exit before releasing each part's secret. Exits advertise
+  a short, capped TCP trial for new buyers. Failing the first test leaves only the first lock in escrow. Unpaid parts
+  show refund timing in plan status and trigger an alarm. `plans.testBeforePaying` defaults to true and can be turned
+  off to allow legacy exits without trials. An exit allows up to three tests per payment (one at a time), so a test
+  that failed during a short outage can be repeated. Plans that stopped after their first part can be finished from
+  the dashboard ("Pay the remaining parts"), `vpn_complete_quote` / `vpn_complete`, or `tracvpn plans --complete`,
+  once the first part is active; the total is confirmed like every payment.
+- Exits show a track record read by this device from the Ethereum escrow: how long the operator's address has been
+  paid, parts paid and refunded in the last 90 days, buyers and returning buyers. The dashboard lists it next to the
+  load; `tracvpn directory` / `tracvpn info` and the MCP tools return it as `record`.
 
-- **Dashboard:** a page for you on 127.0.0.1 (AgentHub's Dashboard tab, or `tracvpn open`): connection status with
-  Connect, Disconnect and Check my IP; Find exits with filters, sorting, deposits and exit pages; Plans with parts,
-  renewals and refunds; Tips; Set up apps (Firefox, Chrome-based browsers, macOS, terminal); Settings. Payments use
-  one review screen and the total typed back, and are not counted as agent spending. Same sign-in and security model
-  as Gib Job's and Agent Credit's dashboards (shared code from trac-kit).
-- `tracvpn open` prints the one-time sign-in link; `dashboard.port` sets the port (default 47331, `off` turns it off).
-- The control API can check what websites see through the running proxy (`checkIp`; the dashboard uses it).
+Agents can drive everything
+- New MCP tools: `vpn_exit_setup` (paid plans, free access invite/open, both; listing, label, UDP, caps, payout),
+  `vpn_exit_status` (exit key, devices, earnings, ETH for activation fees), `vpn_exit_invites` / `vpn_exit_invite`,
+  `vpn_relay_setup` / `vpn_relay_status` / `vpn_relays`, `vpn_settings` / `vpn_setting_set` (every setting except
+  spending limits and secrets), `vpn_spending_limit` (money: only a limit the user names, `confirmLimit`),
+  `vpn_plan_share` / `vpn_plan_add`, `vpn_exit_remove`, `vpn_dashboard_link`. Turning an exit on, open free access and
+  a real-money network need `confirm` (the user's yes). Secrets (wallet password, own Ethereum RPC) stay in AgentHub.
+- Exit, relay and tunnel changes apply at once on the running service (from MCP and the dashboard); only a network
+  switch needs a restart. AgentHub's "Run an exit" switch now runs the exit by itself, like the relay switch.
+- Everything mode options `vpn.lan` (`direct` | `tunnel`) and `vpn.ipv6` (`block` | `tunnel`).
+- Exit prices are validated in the network's token (TAP on Ethereum; TNK minimum 0.6 only on Trac).
+- Exit info and the directory show coarse load and separate paid and free capacity flags. The directory measures
+  round-trip time and sorts by usable access, load, latency and label. Operators can set `exit.maxPaidDevices` and
+  `exit.capacityMbps` and see their load in exit status.
+- Exit info and the directory show payout addresses' TAP escrow history on Ethereum and Sepolia. The daemon keeps a
+  bounded background cache of first observed locks, 90-day claim and refund counts, open locks and buyer addresses.
+- Paid-full exits stop offering quotes. Buyers recheck capacity before locking funds and probe before sending the
+  activation secret. If the exit fills after the first lock, it stays refundable after its refund time, and later
+  parts are left unfunded. Devices already admitted can activate later parts on a full exit.
+- Dashboard: invited devices (add/remove, virtual list), UDP for free devices, data caps.
+- SKILL.md, the MCP instructions and INSTALL-AGENT.md cover the whole surface; tested with real Claude and Codex runs.
 
-## 0.5.1
+Everything mode: all of the computer's traffic, TCP and UDP
+- A system helper (`helper/`, Rust: tun2proxy for TCP, its own UDP path) creates a virtual network adapter while
+  Everything mode is on, sends all IPv4 into TracVPN, points DNS at public resolvers through the exit, blocks IPv6, and
+  restores the network on off, missed keep-alives or after a crash. Installed once with the operating system's
+  administrator prompt; only the installing account controls it. Windows first; macOS and Linux paths included.
+- The local network and TracVPN's own link to the exit stay direct (its P2P socket binds to the physical address).
+- P2P apps on the computer keep working: one exit UDP association per app port (endpoint-independent mapping).
+- Busy computers (found on the first macOS run against a remote exit): all DNS shares one exit association; other UDP
+  waits for the exit's yes before sending (a refused association never puts traffic on the session's reliable stream);
+  a refused app waits 10-60 s instead of asking on every datagram; the client stays within the exit's announced limit
+  (exits now allow 256 associations per device, was 64) and gives the slot of the quietest app to a new one.
+- With IPv6 blocked, IPv6 address lookups are answered locally with "no address", so apps use IPv4 at once.
+- Everything mode associations drop UDP datagrams too big for one message (except DNS) in both directions instead of
+  queueing them on the session's reliable stream, where big QUIC and P2P packets starved TCP flows and keep-alives.
+  QUIC and UDX settle on a size that fits. SOCKS UDP keeps carrying big datagrams.
+- Everything-mode UDP is paced by the session's round trip on both sides (src/shaper.mjs): when queueing delay rises,
+  the bulk UDP rate shrinks at once; DNS is never paced. New associations are paced (20 a second, bursts of 40) so a
+  computer full of P2P apps moving into the tunnel does not take every slot at once. Name lookups that stop being
+  answered count as a lost link (the exit may still answer pings), and a link that fails again soon after coming back
+  waits longer (30 s doubling to 10 min) before Everything mode returns. `vpn_status` shows the round trip and pacing.
+- If the exit stops answering (about 15 s of reconnect attempts), TracVPN brings the normal internet back and turns
+  Everything mode on again when the exit answers; `vpn.linkLoss block` keeps blocking instead (kill switch). Dashboard
+  rows for the local network, IPv6 and this choice. UDP re-joins an exit that restarted (was: only TCP did).
+- `tracvpn dashboard` opens the browser. README and SKILL.md say how to open the dashboard and turn Everything mode off
+  (`tracvpn-helper down` restores the network without an administrator password).
+- macOS helper: tunnel routes never start at 0.0.0.0 (it hid the physical default route from TracVPN's own link), the
+  DNS check waits for configd, an update replaces the installed helper under one prompt, and `vpn.lan tunnel` blocks
+  the local subnet with a pf anchor (macOS keeps its own subnet route ahead of the tunnel).
+- Everything mode DNS: answers are matched to their queries by the question section (real queries carry an EDNS
+  record and real answers their records; a fixed byte window matched almost none). The link check counts the share of
+  answered lookups, so a few answers that still get through cannot hide lost DNS.
+- macOS: name lookups leave only through the tunnel. macOS also asks the physical interface's resolvers directly
+  and upgrades known public resolvers to encrypted DNS (found on the owner's Mac: DNS over QUIC to 8.8.8.8 from the
+  Wi-Fi address, real IPv6 answers while IPv6 was blocked). While Everything mode is on, the pf anchor refuses DNS
+  ports 53/853 outside the tunnel, everything to the public resolvers macOS knew before and to the well-known public
+  DNS services (Google, Cloudflare, Quad9, OpenDNS, AdGuard: macOS uses sibling addresses), and global IPv6 on every
+  interface but the tunnel (a Mac on Wi-Fi and Ethernet at once leaks through neither).
+- IPv6 blocked: the helper answers IPv6 connection attempts with a TCP reset, so apps fall back to IPv4 at once
+  instead of timing out (all platforms).
+- macOS: apps that pin connections to a physical interface (bypassing the routes) cannot open new TCP connections to
+  the internet outside the tunnel while Everything mode is on; local networks and VMs stay reachable, connections
+  that existed before keep running.
+- Linux and Windows: the same policy (found on the test VMs: apps pinned to the physical interface sent plain DNS,
+  encrypted DNS and HTTPS outside the tunnel). Linux uses a temporary nftables table (`nft` is now required);
+  Windows uses Windows Defender Firewall rules on the adapters that are up when the tunnel starts. Local network
+  addresses (IPv4 and IPv6) stay reachable. Windows limits: a blocked UDP DNS query times out instead of failing at
+  once, and turning Everything mode on ends open internet connections on the physical adapter (apps reconnect
+  through the tunnel; local connections such as SSH to the LAN keep running).
+- Network changes (Wi-Fi to Ethernet, another network, a new address): checked every 5 s, also while the exit link
+  counts as lost; TracVPN reconnects on the new address and retries (5 s doubling to 60 s) while the new network comes
+  up, until it works, the user disconnects or Everything mode is turned off.
+- MCP: `vpn_everything`, `vpn_helper_status`, `vpn_helper_install`, `vpn_helper_uninstall`, `vpn_leak_check`, and
+  server instructions that walk an agent through the setup. CLI: `tracvpn everything`, `tracvpn helper`,
+  `tracvpn leak-check`. AgentHub manifest declares `permissions.system: ["network"]` (needs AgentHub 0.2.49).
+- Release builds package the helper for Windows, macOS and Linux on x64 and ARM64. Windows ZIPs include the
+  verified Wintun 0.14.1 DLL and its license. AgentHub 0.2.49 uses the detached release manifest to verify and
+  stage the matching archive. Tagged builds publish archive checksums and GitHub build provenance.
 
-- Dollar prices: Gator's agent token now comes only from the `GATOR_API_TOKEN` secret you set
-  (`agent-hub secret set tracvpn GATOR_API_TOKEN`); TracVPN no longer opens Gator's files, which AgentHub does not
-  allow. `usd.gatorPort` sets Gator's port (default 7420). Without the token, amounts are in TNK only.
+Sessions: one connection for all flows
+- A device's TCP flows share one encrypted connection to the exit (`op: session`, PROTOCOL.md section 11) with
+  per-flow flow control, instead of a new DHT lookup and handshake for every connection. Exits without sessions
+  (before 0.7) are used as before.
+
+UDP through the exit
+- SOCKS5 UDP ASSOCIATE; datagrams as unreliable encrypted messages (big ones on the reliable stream). The exit uses
+  one UDP socket per association and passes on answers only from addresses the association sent to. Same policy and
+  caps as TCP. Operators choose `exit.udp`: `paid` (default), `all`, `off`. PROTOCOL.md section 12.
+
+Privacy notes
+- THREAT_MODEL.md now says plainly that the exit sees your IP address, that only TCP went through the proxy before
+  0.7, and that public RPCs see your IP address with your wallet. The dashboard, CLI and manual tell browsers to keep
+  WebRTC behind the proxy.
 
 ## 0.5.0
 
-Dollar values
-- Dollar values next to TNK in quotes, tips and the directory, from your own Gator node (the intercom-gator app),
-  used only when Gator confirms the price (green). Never on testnet. `usd.source off` turns it off.
-- Exits can price plans in dollars (`exit.pricesUsd.day|month`): each quote fixes the TNK amount at that moment. Without
-  a confirmed price a dollar-priced plan is not offered.
-- `vpn_tip_quote` takes `amountUsd`. New `vpn_usd`.
+Pay with TAP on Ethereum (the new default network)
+- Plans are paid in TAP on Ethereum mainnet through the TapEthHTLC hash-lock escrow (the contract CrossDEX uses), so
+  paid plans work today, without waiting for native HTLC on Trac mainnet. Same plans, tranches, refunds and exit
+  checks as on Trac; network fees are paid in ETH (one approval per purchase plus one transaction per lock).
+- Networks: `ethereum` (default), `sepolia` (test), `mainnet` / `testnet` (TNK on Trac, unchanged). Contract and
+  token addresses are pinned in code. Real networks start with a spending limit of 0.
+- Ethereum access: your own RPC first (AgentHub setting "Your own Ethereum RPC", `TRACVPN_ETH_RPC_URL`, or
+  `ethRpcUrl`), then free public RPCs, one at a time, with rate-limit cool-downs. No second RPC is consulted.
+- A standard Ethereum wallet file (keystore v3, same password as the Trac wallet; MetaMask can import it), listed in
+  AgentHub's Keys page with its address.
+- Lock metadata stays off chain (the contract keeps its SHA-256); clients send it to the exit with `subscribe` (`md`).
+- Purchases are journaled under the signed transaction before it is sent; `plans --recover` finds locks that were
+  mined and resends ones that were lost. Exits check they hold ETH for claim gas before activating.
+- Tips on Ethereum are TAP transfers to the exit's operator.
 
-Agent spending limits
-- MCP money tools, and the CLI outside a terminal, run within rolling daily and weekly limits, in total and per agent
-  (default 10 and 30 TNK on mainnet; none on testnet). `tracvpn spend`, `vpn_spend`, `agentSpend.*` settings.
+Dashboard
+- A local dashboard (AgentHub opens it): connect, browse the directory, buy and refund with the exact amounts shown,
+  plans, settings. Served by the daemon on 127.0.0.1 with one-time sign-in links and a strict CSP. Every list that
+  can grow is a virtual list; plans and tips are paged.
 
-Directory deposits
-- Listed exits sign their payout address over their exit key; the directory shows the TNK held there (`bondTnk`).
-  `directory.minBondTnk` hides exits holding less. Off by default.
+Blind relays
+- When a client and an exit cannot connect directly (both behind hard NATs), the connection goes through a blind relay
+  that forwards encrypted traffic it cannot read. Anyone can run one: `tracvpn relay`, the AgentHub feature "Run a
+  blind relay", or the systemd unit in docs/RELAY.md. Optional public relay directory.
+
+Windows
+- Windows is tested in CI. The data folder is made owner-only with an ACL; key files work on Windows (a missing key
+  file is created; fsync on a writable handle); brief retries for files held by virus scanners.
+
+Agents and tools
+- Money tools take `confirmTotal` (in the quote's token; `confirmTnk` still accepted). Quotes and refunds report
+  `token`, `total`, `refund` and, on Ethereum, `gas`; Trac networks keep the `*Tnk` fields.
+- `vpn_plans` and `vpn_tips` are paged. The manifest declares no install scripts.
 
 ## 0.4.0
 

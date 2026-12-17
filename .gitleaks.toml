@@ -1,0 +1,7 @@
+# gitleaks: default rules, plus one test-only fixture.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Test-only TLS key for the local HTTPS server in test/servicecheck.test.mjs (signs 127.0.0.1 certificates of a throwaway test CA; never used outside the tests)"
+paths = ['''test/fixtures/service-key\.pem''']

@@ -4,19 +4,44 @@
 
 > Community app on Trac Network. It is not made by, or affiliated with, Trac Systems.
 
-A peer-to-peer VPN on Trac Network. You buy a **day pass** or a **monthly plan** from an exit operator and pay in
-TNK through Trac's native hash-lock escrow (HTLC). Your apps then reach the internet through a SOCKS5 proxy on your
-own computer, over end-to-end encrypted HyperDHT connections to the exit. There are no company servers and no
-accounts: your Trac wallet pays and receives refunds.
+A peer-to-peer VPN. You buy a **day pass** or a **monthly plan** from an exit operator and pay in **TAP on
+Ethereum**, locked in a hash-lock escrow contract until the exit activates it (on Trac networks you pay TNK through
+Trac's native escrow instead). Your apps then reach the internet through a SOCKS5 proxy on your own computer, over
+end-to-end encrypted HyperDHT connections to the exit. There are no company servers and no accounts: your wallet pays
+and receives refunds.
 
-> **Status.** Paid plans need Trac's MSB 0.3 (native HTLC). As of 2026-12-15 the public mainnet RPC does not serve
-> HTLC, so paid plans run on testnet only, and the mainnet spending limit starts at 0 TNK. **Free exits** need no
-> chain at all, so they work on mainnet now (see [Free exits](#free-exits)).
+> **Status.** Paid plans run on Ethereum mainnet (TAP, through the TapEthHTLC escrow) and on Trac testnet. Trac
+> mainnet waits for native HTLC on the public RPC. **Free exits** need no chain at all and work everywhere (see
+> [Free exits](#free-exits)). On real networks the spending limit starts at 0: nothing can be bought until you raise it.
 
-**What it is not.** TracVPN is a proxy, not a system-wide VPN. Only apps you set to use the proxy go through it.
-Other apps, and DNS lookups in apps without remote DNS, use your normal connection.
+**Two modes.** By default only apps you set to use the proxy go through TracVPN; other apps, and DNS lookups in apps
+without remote DNS, use your normal connection. **Everything mode** (since 0.7) sends all of your computer's traffic,
+TCP and UDP, through TracVPN; it needs a small system helper installed once with an administrator prompt (see
+[Everything mode](#everything-mode)).
 
-## Quick start (testnet)
+## Quick start (Ethereum, TAP)
+
+You need Node.js 22.13 or newer, some TAP and a little ETH (for network fees) on Ethereum.
+
+```sh
+git clone https://github.com/BTCaveman/tracvpn && cd tracvpn
+npm ci --ignore-scripts
+tracvpn init                                   # Ethereum and Trac wallets, device key; optional password
+tracvpn doctor                                 # what is still missing, and how to fix it
+tracvpn config limits.ethereumMaxPlanTap 25    # buying is off until you set a spending limit
+tracvpn directory                              # listed exits; or get an exit key from its operator
+tracvpn buy <exit key> --plan day              # shows the price, the ETH network fees and the terms; asks y/N
+tracvpn connect                                # SOCKS5 proxy on 127.0.0.1:1080
+```
+
+Send TAP and a little ETH to the address `tracvpn init` printed. Your Ethereum wallet is a standard keystore file
+(`eth-wallet.json`; MetaMask can import it). TracVPN reads Ethereum through free public RPCs, one at a time; to use your
+own, set `TRACVPN_ETH_RPC_URL` (in AgentHub: Settings, "Your own Ethereum RPC") or `tracvpn config ethRpcUrl https://...`.
+A day pass costs about 300,000 gas in all (one approval and one lock); the exit pays the gas of activating it.
+
+In AgentHub, TracVPN opens on its dashboard: connect, browse exits, buy, refund and change settings there.
+
+## Quick start on a Trac network (TNK)
 
 You need Node.js 22.13 or newer.
 
@@ -49,38 +74,50 @@ Point an app at the proxy:
 - **curl**: `curl --proxy socks5h://127.0.0.1:1080 https://example.com` (`socks5h` resolves names at the exit)
 - **Firefox**: Settings → Network Settings → Manual proxy → SOCKS Host `127.0.0.1`, port `1080`, SOCKS v5, and tick
   "Proxy DNS when using SOCKS v5"
-- **Chrome**: start it with `--proxy-server="socks5://127.0.0.1:1080"`
+- **Chrome**: start it with `--proxy-server="socks5://127.0.0.1:1080" --force-webrtc-ip-handling-policy=disable_non_proxied_udp`
+
+Browsers can still show a website your real IP address through WebRTC (calls and video), which uses UDP and skips
+the proxy. The Chrome flag above stops that. In Firefox, set `media.peerconnection.enabled` to `false` in
+`about:config`.
 
 Other apps on your computer can use the proxy too. `tracvpn connect --auth` adds a generated username and password.
 
-Without a terminal (scripts, agents), `buy` never asks: it needs `--yes` and `--max-total <TNK>`, and pays only if
-the total is at most that.
+Without a terminal (scripts, agents), `buy` never asks: it needs `--yes` and `--max-total <amount>` (in the plan's token), and pays
+only if the total is at most that.
 
 ## Plans and payment
 
-| Plan | Length | Paid as | Locks (network fees) |
-|------|--------|---------|----------------------|
-| Day pass | 480 epochs (≈ 24 h) | one lock | 1 × 0.03 TNK |
-| Monthly | 14,400 epochs (≈ 30 days) | four weekly locks, all paid up front | 4 × 0.03 TNK |
+| Plan | Length | Escrow locks |
+|------|--------|--------------|
+| Day pass | 480 epochs (≈ 24 h) | One lock |
+| Monthly | 14,400 epochs (≈ 30 days) | Four locks of 7.5 days each |
 
-- **Total cost** = the operator's price + **0.03 TNK** Trac network fee per lock. TracVPN takes **no fee**: the
-  operator receives the whole price. Example: a 1.5 TNK day pass costs 1.5 + 0.03 = **1.53 TNK**; a 20 TNK month
-  costs 20 + 0.12 = **20.12 TNK**. TracVPN is supported by tips (`tracvpn tip --platform <TNK>`).
-- Exits that have not updated from 0.3 still add a 5% platform fee. The quote shows it on its own line before you
-  pay, and it comes back with a refund like the price.
-- **The plan starts when you pay**, not when you first connect.
-- **Activation.** Each lock has its own secret. Your computer gives the exit the secret of week 1 right away, and of
-  each later week shortly before it begins. The exit checks the lock on chain and claims it. A monthly plan's later
-  weeks are released only while TracVPN runs on one of your devices.
+- **Ethereum.** The plan price is in TAP. You pay network fees in ETH for each lock and for the token approval
+  if one is needed. The quote shows the fees before you confirm.
+- **Trac.** The price is in TNK and the network fee is **0.03 TNK** per lock. A 1.5 TNK day pass costs **1.53 TNK**
+  and a 20 TNK month costs **20.12 TNK**. Current exits take no platform fee. A legacy exit that still quotes a
+  5% platform fee lists it separately, and that fee comes back with a refund.
+- **The plan starts when you fund its first lock.** TracVPN tests two HTTPS destinations through the exit before
+  releasing each part's secret. The first test uses a short TCP trial. For later parts, TracVPN can use your existing
+  admission and also checks whether your recent TCP connections received data.
+- **If the test fails**, TracVPN keeps the secret and shows when the part can be refunded. A running plan session
+  retries the test until the claim deadline approaches. If the first part fails during purchase, the later parts
+  stay unfunded. `tracvpn plans` shows which parts were withheld and `tracvpn refund` shows when they can be refunded.
+  The exit allows up to three tests per payment, so a test that failed during a short outage can be repeated. Once the
+  first part is active, pay the missing parts with Plans, "Pay the remaining parts" (agents: `vpn_complete_quote`,
+  then `vpn_complete`; CLI: `tracvpn plans --complete <planId>`).
+- **Older exits.** `tracvpn info` and `tracvpn directory` show test support. By default, buying or renewing requires
+  trial support. `tracvpn config plans.testBeforePaying false` allows legacy exits that cannot carry a trial before
+  the first payment. TracVPN still tests when the exit provides a trial or the device is already admitted.
 - **Signed prices.** Every price comes as a quote signed by the exit's key and is written into the lock. A paid plan
   keeps its terms even if the operator changes prices later.
 - **Devices.** A plan covers this device plus up to 2 more, fixed when paying (`--device <key>`, where the key comes
   from `tracvpn address` on that device). Move the plan to them with `tracvpn plans share <planId>` here and
   `tracvpn plans add <token>` there. The token carries no secrets.
-- **Refunds.** A lock the exit never activated returns to your wallet in full (price and fee) after its refund time:
-  about 1 hour after it should have started. `tracvpn refund` shows exactly what comes back before doing anything.
-  **Activated parts are not refundable**, even if the exit goes offline later. The 0.03 TNK network fees are never
-  returned. Your wallet can refund your locks even if this computer lost its plan records.
+- **Refunds.** A lock the exit never activated can be refunded after its refund time, about 1 hour after the first
+  part starts or about 1 day after a later part starts. `tracvpn refund` shows exactly what comes back.
+  **Activated parts are not refundable**, even if the exit goes offline later. Network fees are never returned.
+  Your wallet can refund your locks even if this computer lost its plan records.
 - **Interrupted purchases.** If paying is interrupted (crash, sleep, lost connection), TracVPN blocks buying again
   until `tracvpn plans --recover` has checked what reached the chain. That way you never pay twice by accident.
 
@@ -113,14 +150,32 @@ desks and authorities will see your IP address. Only run one where you are allow
 terms and your local law, and consider a VPS rented for the purpose. The operator is responsible for what they
 relay.
 
+With an agent, ask it to set up an exit: it uses `vpn_exit_setup` (paid plans, free access, or both) on the running
+service and gives you the exit key; nothing needs a restart. In the dashboard: Settings, "Run an exit". In a terminal:
+
 ```sh
-tracvpn config exit.prices.day 1.5            # at least 0.6 TNK
-tracvpn config exit.prices.month 20
-tracvpn config exit.payoutAddress <trac1…>    # optional: where earnings go (default: this wallet)
+tracvpn config exit.prices.day 2              # TAP on Ethereum (the default network); on Trac: TNK, at least 0.6
+tracvpn config exit.prices.month 25
+tracvpn config exit.payoutAddress <0x…>       # optional: where earnings go (default: this wallet)
 tracvpn config exit.dailyGbCap 20             # optional: fair-use cap per plan per day
+tracvpn config exit.maxPaidDevices 100        # optional: concurrent paid devices (default 0, uncapped)
+tracvpn config exit.capacityMbps 250          # optional: combined traffic capacity for load reporting (default 0, unknown)
 tracvpn config exit.enabled true              # prints the exit key to give clients
-tracvpn exit                                  # runs until Ctrl-C; prints a summary every 10 minutes
+tracvpn exit                                  # runs until Ctrl-C (or: tracvpn start, the background service)
 ```
+
+On Ethereum the exit collects each plan payment with a transaction paid in ETH from its wallet, so keep a little ETH
+there (`tracvpn status` warns when it runs low). Without ETH it can still offer free access.
+
+An exit reports coarse load based on device caps and the last 30 seconds of TCP and UDP traffic. Load is medium at
+50% and high at 80% of an available access mode's cap or the configured traffic capacity. The paid and free full flags
+indicate which device caps have been reached. Overall load is full when every offered access mode is full.
+Slots reserved during activation count toward the paid cap. Expired admissions clear at the exit's next sweep.
+`capacityMbps` affects the signal only. Check your load and settings with `vpn_exit_status`.
+
+A paid-full exit offers no quotes. A purchase stops before locking funds if it discovers the exit is full. If the
+last slot fills after the first lock, the exit refuses activation, and the buyer can use `tracvpn refund` after that
+lock's refund time. Already admitted devices can activate later parts of their plans even when the exit is full.
 
 What the exit enforces:
 
@@ -143,8 +198,8 @@ That is how TracVPN runs on mainnet before mainnet serves HTLC escrow.
 Client:
 
 ```sh
-tracvpn directory                  # exits whose operators chose to be listed, with their terms
-tracvpn info <exit key>            # shows "Free: yes, for anyone" or "by invitation"
+tracvpn directory                  # listed exits with their terms, load and response time
+tracvpn info <exit key>            # shows load, prices and whether free access is open or by invitation
 tracvpn connect --exit <exit key>  # SOCKS5 proxy on 127.0.0.1:1080; the admission renews itself while it runs
 ```
 
@@ -165,8 +220,19 @@ tracvpn exit
 
 - **The directory** has no server. A listed exit announces its key on the peer-to-peer network (HyperDHT) and
   re-announces every 10 minutes; `tracvpn directory` looks the listings up and asks each exit for its own signed
-  terms. Labels are the operators' own words. Being listed tells strangers your exit exists: with `open`, anyone who
-  finds it can use it.
+  terms. TracVPN shows the exit's load, whether paid or free admission is full, and its own measurement of the
+  round-trip time in milliseconds. It sorts exits with available access first, then by load, round-trip time and
+  label. Older exits show unknown load. Invitation-only access still requires an invitation from the operator.
+  Labels are the operators' own words. With `open`, anyone who finds the listing can try to join.
+- **Escrow track record.** On Ethereum and Sepolia, `tracvpn directory` and `tracvpn info` show the first observed
+  TAP escrow lock for the exit's payout address, followed by 90 days of claimed, refunded and open locks and
+  distinct buyer addresses. A returning buyer made locks on at least two UTC dates. Refund share is the percentage
+  of closed locks that refunded. The running TracVPN service builds the cache in the background. The listing shows
+  when it is syncing or has observed no locks. The cache keeps up to 50,000 locks per network for up to 365 days.
+  The record includes CrossDEX swaps to the same address and is unavailable on Trac. Operators can buy from
+  themselves at a cost, and a new payout address begins a new record. The record starts with TracVPN's first
+  Ethereum payments (17 Dec 2026). Free public Ethereum RPCs serve only about the last day of history, so a computer
+  that was off for longer fills the gap slowly or not at all; with your own Ethereum RPC it fills in at once.
 - An exit with free access and **no prices** never contacts a Trac RPC. With prices too, it also sells plans; if the
   RPC is down it starts free-only and says why.
 - **Invite** lets in only the device keys you listed. **Open** lets in anyone who has your exit key, so a stranger's
@@ -195,86 +261,75 @@ tracvpn tips                  # tips you sent and whether they confirmed
 - Sending the same tip again within 2 minutes is refused, so a double click never pays twice.
 - Every tip is logged in `tips.json` before it is sent, with its transaction ID.
 
-## Dollar values
+## Everything mode
 
-TNK's value moves, so TracVPN shows dollar values next to TNK in quotes, tips and the directory, and exits can price
-plans in dollars.
+All of the computer's traffic goes through TracVPN: TCP and UDP (DNS, calls, games, peer-to-peer apps), not only apps
+set to use the proxy.
 
-- The price comes from **your own [Gator](https://github.com/Trac-Systems/intercom-gator) node** (the
-  `intercom-gator` app) on this computer, over its local API. Before sending Gator's token, TracVPN checks that the
-  listener proves it holds the same token, and it only asks for the TNK price.
-- **Setup (once, optional):** install Gator from AgentHub, then give TracVPN its agent token yourself, in a terminal:
-  `agent-hub secret set tracvpn GATOR_API_TOKEN` (the value is the `api-token` file in Gator's data folder), and
-  restart TracVPN. TracVPN never opens Gator's files; it only has what you give it. The token also lets TracVPN read
-  other Gator data and manage Gator's watchlists and alerts, though TracVPN only asks for the TNK price. `usd.gatorPort`
-  sets Gator's port if it is not 7420.
-- Without Gator, or without the token, everything works in TNK; dollar amounts are refused with the reason.
-  Outside AgentHub, set the `GATOR_API_TOKEN` environment variable instead.
-- An exit that prices plans in dollars needs Gator; its customers do not (they pay the TNK in the signed quote).
-- It is used **only when Gator marks it confirmed** (green). Otherwise TracVPN shows TNK only and refuses amounts
-  given in dollars rather than guess. Test TNK has no dollar value, so this is mainnet only. `tracvpn config
-  usd.source off` turns it off.
-- **Exits:** `tracvpn config exit.pricesUsd.month 3` prices the month plan at $3. Each quote converts it to TNK at the
-  exit's confirmed price at that moment (rounded up to 0.01 TNK), and the signed quote fixes that amount for its
-  half-hour life. While the exit has no confirmed price, a dollar-priced plan is not offered (a TNK price for the same
-  plan, if set, is used instead). Clients see the exit's dollar price next to the TNK quote.
-- Tips: `vpn_tip_quote` takes `amountUsd` instead of `amount`.
+AgentHub 0.2.49 or later verifies and stages the native helper for Windows, macOS and Linux on x64 and ARM64.
+With TracVPN running, choose **Install helper** in the dashboard or use the CLI and approve the system prompt.
+See [the helper guide](docs/HELPER.md) for standalone builds, removal and platform verification.
 
-## Agent spending limits
+```sh
+tracvpn helper install     # once: your system asks for administrator approval
+tracvpn everything on      # then connect as usual
+tracvpn leak-check         # what the internet sees, inside and outside the proxy
+```
 
-Agents can only send so much TNK: by default **10 TNK in any 24 hours and 30 TNK in any 7 days on mainnet**, in
-total. Plans, renewals and tips count; refunds do not. A payment over a limit is refused before anything is sent.
+- **The system helper** (`tracvpn-helper`, Rust, in `helper/`) is a small service. While Everything mode is on it
+  creates a virtual network adapter (Wintun on Windows, utun on macOS, a TUN device on Linux), sends all traffic into
+  it and from there into TracVPN, points DNS at public resolvers reached through the exit, and blocks IPv6. When
+  Everything mode goes off, when TracVPN stops sending keep-alives, or after a crash, it restores the network exactly.
+  Only your account can control it (a named pipe or socket restricted to you). `tracvpn helper uninstall` removes it.
+- **What stays direct:** your local network (printers, the router), and TracVPN's own encrypted link to the exit (its
+  peer-to-peer socket is bound to your physical network address, which the helper keeps out of the tunnel).
+- **Peer-to-peer apps keep working.** UDP from each app port leaves the exit from one stable port (endpoint-independent
+  mapping), and answers come back from any address the app has sent to, so hole punching works through the exit.
+- **It needs UDP at the exit.** Exits carry UDP for paid plans by default (`exit.udp`: `paid`, `all` or `off`). On an
+  exit without UDP for your connection, Everything mode stays off and the proxy keeps working.
+- **Not carried:** ICMP (ping). IPv6 only with `vpn.ipv6 tunnel` on exits that have IPv6.
+- **If the exit stops answering**, TracVPN tries to reconnect for about 15 seconds. Then, by default, it brings your
+  normal internet back (not protected) and turns Everything mode on again by itself when the exit answers. To keep
+  blocking instead (a kill switch: no internet until the exit answers or you turn Everything mode off), set
+  `tracvpn config vpn.linkLoss block` or choose **If the exit stops answering > Keep blocking** in the dashboard.
+- **If your network changes** (Wi-Fi to Ethernet, another network, a new address), TracVPN notices within a few
+  seconds and reconnects on the new network, retrying while it comes up.
+- **Name lookups stay in the tunnel.** On macOS, encrypted DNS that the system sets up by itself, lookups sent to the
+  Wi-Fi's or Ethernet's own resolver, and new connections that an app pins to a network interface are refused outside
+  the tunnel while Everything mode is on (your local network stays reachable).
+- **If TracVPN itself stops**, the helper restores your normal connection within about 20 seconds.
+- **Status:** Everything mode passed end-to-end checks on Windows x64 and ARM64 and Ubuntu ARM64 and x64. macOS: see
+  [platform verification](docs/HELPER.md#platform-verification).
 
-- "Agents" are the MCP tools (named by their MCP client, for example `claude-code`) and the CLI when it runs outside
-  a terminal (`--yes` in a script). When you confirm at the terminal yourself, you are not limited.
-- `tracvpn spend` (or `vpn_spend`) shows the limits and what agents sent.
-- `tracvpn config agentSpend.dailyTnk 20`, `agentSpend.weeklyTnk 50`, dollar limits `agentSpend.dailyUsd 5`
-  (checked at the confirmed Gator price; with none, a dollar limit blocks agent payments), one agent
-  `agentSpend.agents.claude-code.dailyTnk 2`, and `none` to remove a limit. Testnet has none by default.
-- This sits on top of the per-purchase limit (`limits.maxPlanTnk` / `limits.mainnetMaxPlanTnk`). It is a guardrail
-  for agents, not a security boundary.
+### Open the dashboard, turn Everything mode off
 
-## Directory deposits
+- **Dashboard:** from AgentHub (TracVPN's page), or run `tracvpn dashboard`: it opens your browser (the sign-in link
+  works once, for 60 seconds). The dashboard runs on your own computer, so it opens even when the internet does not work.
+- **Turn Everything mode off:** the **Protect** row in the dashboard (choose *Only chosen apps*), or
+  `tracvpn everything off`, or `tracvpn disconnect`.
+- **If nothing else works:** `tracvpn-helper down` takes the tunnel down at once and restores your network; it needs no
+  administrator password. The helper lives at `/Library/PrivilegedHelperTools/tracvpn-helper` (macOS),
+  `/usr/local/libexec/tracvpn-helper` (Linux) and in TracVPN's `.agenthub-bin` folder (Windows). Quitting TracVPN or
+  restarting the computer also restores the network.
 
-A listed exit shows how much TNK its operator holds at the payout address (`bondTnk` in `tracvpn directory`). The exit
-proves the address is the operator's own: the payout wallet signs the exit's key. The TNK never leaves the operator's
-wallet, so this "deposit" is refundable by nature. It filters out throwaway spam listings without charging anyone.
+## Blind relays
 
-- `tracvpn config directory.minBondTnk 100` hides listed exits that hold less than 100 TNK (`off` shows all). It is
-  off by default; turn it on if the directory fills with spam.
-- The balance is read from a Trac RPC each time you look (on mainnet the public one). It can move after the check: a
-  deposit is a cost to fake, not proof of honesty.
-- An exit with a separate `exit.payoutAddress` cannot sign for it, so it shows no deposit.
-
-## Dashboard
-
-TracVPN has a dashboard page for you, served on this computer only (127.0.0.1, port 47331). In AgentHub open it from
-TracVPN's Dashboard tab; otherwise run `tracvpn open` while TracVPN is running and open the one-time link it prints
-within a minute.
-
-- **Connection:** whether you are connected, in words and an icon, with Connect and Disconnect, the proxy address to
-  copy, time left, and "Check my IP" (what websites see). Setup problems are listed with their fixes.
-- **Find exits:** listed exits with their prices, free access and deposits; filter and sort them, or paste an exit
-  key. Each exit's page connects to free access, buys a plan, saves the exit by name, or tips its operator.
-- **Plans:** state, time left and each paid part; connect, renew, refund unused parts, or check purchases that were
-  cut off.
-- **Tips** you sent, and a tip for TracVPN. **Set up apps:** step-by-step proxy setup for Firefox, Chrome-based
-  browsers, macOS and the terminal.
-- **Settings:** proxy port, minimum deposit filter and dollar values. The network, chain node, plan and agent
-  spending limits and the exit stay at the command line, where their warnings are.
-
-Every payment shows one review screen with every line (price, fees, total, schedule, refund rules), then asks you to
-type the total; TracVPN checks it against what the payment would move at that moment. Payments you make in the
-dashboard do not count against the agent spending limits. The page holds no data of its own: every call needs the
-session from the sign-in link, which is never a cookie. `tracvpn config dashboard.port off` turns the dashboard off.
+When your computer and an exit cannot reach each other directly (both behind hard NATs), TracVPN goes through a
+**blind relay**: it forwards the encrypted connection without being able to read it. Clients use the project's relays
+by default (`tracvpn relays` shows them; `tracvpn config relays <key>` picks others; `off` disables relaying). Anyone
+can run one: `tracvpn relay`, the AgentHub feature "Run a blind relay", or a server with the systemd unit in
+[docs/RELAY.md](docs/RELAY.md).
 
 ## Use with AgentHub
 
 TracVPN is packaged for AgentHub (`agenthub.json`). AgentHub runs `tracvpn start` as a background service, and agents
-use the `vpn_*` MCP tools described in [SKILL.md](SKILL.md). Money tools (`vpn_buy`, `vpn_renew`, `vpn_refund`, `vpn_tip`)
-need the exact amount the user approved, and every purchase stays within `limits.maxPlanTnk`, which only the user can
-raise. The exit is the optional `exit` feature, off by default. The TracVPN page shows **Exits online**: the exits listed in the
-directory now (looked up every 10 minutes; TracVPN announces nothing to count it, so users' IP addresses stay private).
+use the `vpn_*` MCP tools described in [SKILL.md](SKILL.md). An agent can do everything for its user: use free and paid
+exits, install the system helper and turn on Everything mode, run an exit (paid, free or both) or a blind relay, share
+a plan with the user's other devices and change any setting, all on the running service. Money tools (`vpn_buy`,
+`vpn_renew`, `vpn_refund`, `vpn_tip`) need the exact amount the user approved, and every purchase stays within the
+spending limit, which an agent changes only to a value the user names (`vpn_spending_limit`). Secrets (the wallet
+password, your own Ethereum RPC) are set in AgentHub, never in chat. The exit and the relay also have AgentHub
+switches ("Run an exit", "Run a blind relay"); either the switch or the setting turns them on.
 
 ## Your data
 
@@ -283,13 +338,15 @@ TracVPN refuses a data folder or key file that other users can read.
 
 | File | What it is | Back it up? |
 |------|-----------|-------------|
-| `wallet/keypair.json` | Trac wallet: pays, receives refunds and earnings | **Yes** |
+| `eth-wallet.json` | Ethereum wallet (the default network): pays plans in TAP and fees in ETH, receives refunds and earnings | **Yes** |
+| `wallet/keypair.json` | Trac wallet: pays on Trac networks; its key also encrypts the plan store | **Yes** |
 | `plans.json` (+ `.bak`) | your plans, with lock secrets encrypted by a key derived from the wallet | **Yes** |
 | `device-key.json` | this computer's VPN identity | optional |
 | `exit-key.json` | an exit's identity; clients pay this key | **Yes**, if you run an exit |
+| `exit-ledger.json` | the plans an exit admitted (survives restarts) | **Yes**, if you run an exit |
+| `relay-key.json` | a blind relay's identity | optional |
 | `config.json` | settings | optional |
 | `tips.json` | tips you sent, with transaction IDs | optional |
-| `spend-<network>.json` | what agents sent, for the agent spending limits (8 days) | no |
 
 Wallet password: set `TRACVPN_WALLET_PASSWORD_FILE` to a 0600 file holding it, or `TRACVPN_WALLET_PASSWORD`, or type
 it when asked. TracVPN removes both variables from its environment once read.
@@ -335,7 +392,7 @@ protects against, and [CHANGELOG.md](CHANGELOG.md).
 
 ## Not built yet
 
-- System-wide VPN (TUN)
+- A kill switch for when TracVPN itself is down (the `vpn.linkLoss block` setting covers an exit that stops answering)
 - Pay-per-GB plans
 - Exit directory and reputation
 - Operator bonds

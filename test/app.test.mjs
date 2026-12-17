@@ -16,6 +16,8 @@ import { setConfig } from '../src/store.mjs';
 import { units } from '../src/units.mjs';
 import { mockMsb, newWallet } from './mock-msb.mjs';
 
+import { serviceTestServer } from './net-helpers.mjs';
+
 class OnlyPort {
   constructor(port) { this.port = port; }
   block() {}
@@ -24,6 +26,7 @@ class OnlyPort {
 }
 
 async function setup(t) {
+  const service = await serviceTestServer(t);
   const testnet = await createTestnet(3, { host: '127.0.0.1' });
   t.after(() => testnet.destroy());
   const msb = mockMsb({ epoch: 1000n });
@@ -37,13 +40,14 @@ async function setup(t) {
   const exitKp = DHT.keyPair();
   const exitDht = testnet.createNode();
   const exitRail = new HtlcRail({ rpcUrl: 'http://127.0.0.1:1', wallet: operator, fetchImpl: msb.fetchImpl, pollMs: 1, confirmTimeoutMs: 2000 });
-  const exit = new Exit({ dht: exitDht, keyPair: exitKp, rail: exitRail, operator: operator.address, prices: { day: '1.5', month: '20' }, policy: new OnlyPort(echo.address().port), options: { shareLocalAddress: true } });
+  const exit = new Exit({ dht: exitDht, keyPair: exitKp, rail: exitRail, operator: operator.address, prices: { day: '1.5', month: '20' }, policy: service.policy(new OnlyPort(echo.address().port)), options: { shareLocalAddress: true } });
   await exit.start();
   t.after(async () => { await exit.close(); await exitDht.destroy(); });
 
   const machine = async name => {
     const home = join(root, name);
-    const app = new App({ home, makeDht: () => testnet.createNode(), fetchImpl: msb.fetchImpl });
+    setConfig('network', 'testnet', home); // Trac testnet with the mock MSB (the default network is Ethereum)
+    const app = new App({ home, makeDht: () => testnet.createNode(), fetchImpl: msb.fetchImpl, clientOptions: { serviceCheck: service.options, relays: [] } });
     const info = await app.init();
     return { app, home, address: info.address, deviceKey: info.deviceKey };
   };

@@ -2,15 +2,46 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="referrer" content="no-referrer">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark light">
 <title>TracVPN</title>
-<link rel="icon" href="/icon.svg">
-<link rel="stylesheet" href="/core.css">
-<link rel="stylesheet" href="/app.css">
-<script type="module" src="/app.js"></script>
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<script src="boot.js"></script>
+<link rel="preload" href="fonts/BarlowCondensed-600.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/Barlow-500.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="fonts/fonts.css">
+<link rel="stylesheet" href="app.css">
+<script type="module" src="app.js"></script>
 </head>
 <body>
-<div class="loading">Loading…</div>
+<a class="skip" href="#main">Skip to content</a>
+<div id="app" class="app">
+  <header class="bar">
+    <a class="brand" href="#home" aria-label="TracVPN home">
+      <img src="icon.svg" alt="" width="24" height="24">
+      <span class="brand-name">TracVPN</span>
+    </a>
+    <nav class="tabs" aria-label="Main">
+      <a class="tab" href="#home" data-tab="home">Home</a>
+      <a class="tab" href="#exits" data-tab="exits">Exits</a>
+      <a class="tab" href="#plans" data-tab="plans">Plans</a>
+      <a class="tab" href="#settings" data-tab="settings">Settings</a>
+    </nav>
+    <div class="bar-end">
+      <span class="testnet" id="net-badge" hidden>Test network</span>
+      <button type="button" class="wallet-btn" id="wallet-btn" hidden></button>
+    </div>
+  </header>
+  <div id="jobbar" class="jobbar" hidden></div>
+  <main id="main" class="main" tabindex="-1">
+    <section id="view-home" class="view view-home" data-view="home" aria-label="Home"></section>
+    <section id="view-exits" class="view view-fill" data-view="exits" aria-label="Exits" hidden></section>
+    <section id="view-plans" class="view view-fill" data-view="plans" aria-label="Plans" hidden></section>
+    <section id="view-settings" class="view" data-view="settings" aria-label="Settings" hidden></section>
+  </main>
+</div>
+<div id="fullpage" class="fullpage" hidden></div>
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+<div id="sr-live" class="sr-only" aria-live="polite" aria-atomic="true"></div>
 </body>
 </html>

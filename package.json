@@ -1,7 +1,7 @@
 {
   "name": "tracvpn",
-  "version": "0.6.1",
-  "description": "TracVPN: a peer-to-peer VPN on Trac Network. Day and month plans paid in TNK through native HTLC escrow, tunnels over HyperDHT. Community app, not made by Trac Systems.",
+  "version": "0.7.0",
+  "description": "TracVPN: a peer-to-peer VPN. Day and month plans paid in TAP on Ethereum (or TNK on Trac) through hash-lock escrow, tunnels over HyperDHT. Community app, not made by Trac Systems.",
   "private": true,
   "type": "module",
   "license": "MIT",
@@ -13,6 +13,8 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",
+    "@noble/curves": "1.9.7",
+    "@noble/hashes": "1.8.2",
     "b4a": "1.8.1",
     "hyperdht": "6.29.6",
     "sodium-native": "5.2.2",

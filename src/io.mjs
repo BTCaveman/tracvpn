@@ -64,6 +64,12 @@ export class ByteReader {
   }
 
   /**
+   * The request is in: stop the handshake deadline (what follows, such as a chain claim or a slow destination, has
+   * its own limits). Later reads still work; the stream stays paused between them.
+   */
+  stopTimer() { clearTimeout(this.timer); }
+
+  /**
    * Stop reading and hand the stream over, paused. Returns { rest, ended }: the bytes read past the last request (to
    * forward first) and whether the other side already ended its writes.
    */
@@ -128,7 +134,7 @@ export function encodeFrame(msg, maxBytes = 4096) {
  * other side finish sending what is still in flight; a side that fails or is reset tears both down at once. Calls
  * onDone({ aToB, bToA }) once, when both are closed, or when no byte moved either way for `idleMs` (0 = no limit).
  */
-export function pipeBoth(a, b, { restA, restB, endedA = false, endedB = false, onBytes, onDone, idleMs = 0, lingerMs = 30_000 } = {}) {
+export function pipeBoth(a, b, { restA, restB, endedA = false, endedB = false, bytesLeft, onBytes, onDone, idleMs = 0, lingerMs = 30_000 } = {}) {
   const counts = { aToB: 0, bToA: 0 };
   let done = false;
   let idle = null;
@@ -147,16 +153,23 @@ export function pipeBoth(a, b, { restA, restB, endedA = false, endedB = false, o
     idle.unref?.();
   }
   const touch = () => idle?.refresh();
+  const forward = (from, to, key, chunk) => {
+    if (done) return;
+    const n = Math.min(chunk.length, bytesLeft?.() ?? chunk.length);
+    if (n > 0) {
+      counts[key] += n;
+      onBytes?.(key, n);
+      touch();
+      if (!to.write(n === chunk.length ? chunk : chunk.subarray(0, n))) from.pause();
+    }
+    if (bytesLeft?.() === 0) finish();
+  };
   const state = new Map([[a, { readEnded: endedA, writeFinished: false, closed: false }], [b, { readEnded: endedB, writeFinished: false, closed: false }]]);
   const one = (from, to, key, rest, ended) => {
     const st = state.get(from);
-    if (rest?.length) { counts[key] += rest.length; onBytes?.(key, rest.length); to.write(rest); }
-    from.on('data', chunk => {
-      counts[key] += chunk.length;
-      onBytes?.(key, chunk.length);
-      touch();
-      if (!to.write(chunk)) from.pause();
-    });
+    if (rest?.length) forward(from, to, key, rest);
+    if (done) return;
+    from.on('data', chunk => forward(from, to, key, chunk));
     to.on('drain', () => from.resume());
     from.on('end', () => { st.readEnded = true; to.end(); });
     from.on('finish', () => { st.writeFinished = true; });

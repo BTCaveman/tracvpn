@@ -1,0 +1,226 @@
+name: Native helper
+
+on:
+  pull_request:
+  push:
+    branches: ['**']
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: win32-x64
+            runner: windows-2025
+            target: x86_64-pc-windows-msvc
+            wintun-arch: amd64
+            wintun-sha256: e5da8447dc2c320edc0fc52fa01885c103de8c118481f683643cacc3220dafce
+          - platform: win32-arm64
+            runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            wintun-arch: arm64
+            wintun-sha256: f7ba89005544be9d85231a9e0d5f23b2d15b3311667e2dad0debd344918a3f80
+          - platform: darwin-arm64
+            runner: macos-15
+            target: aarch64-apple-darwin
+          - platform: darwin-x64
+            runner: macos-15-intel
+            target: x86_64-apple-darwin
+          - platform: linux-x64
+            runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+          - platform: linux-arm64
+            runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+    env:
+      # Both Windows builds must run on clean systems without a VC++ redistributable.
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+      CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+    defaults:
+      run:
+        working-directory: helper
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain
+        shell: bash
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add ${{ matrix.target }}
+      - name: Fetch locked dependencies
+        run: cargo fetch --locked
+      - name: Test the helper
+        env:
+          CARGO_NET_OFFLINE: 'true'
+        run: cargo test --locked --target ${{ matrix.target }}
+      - name: Build the release executable
+        env:
+          CARGO_NET_OFFLINE: 'true'
+        run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Read the archive name from the manifest
+        id: asset
+        shell: bash
+        env:
+          HELPER_PLATFORM: ${{ matrix.platform }}
+        run: |
+          file=$(node -p 'require("../agenthub.json").runtime.assets[process.env.HELPER_PLATFORM].file')
+          [[ "$file" =~ ^tracvpn-helper-[a-zA-Z0-9._-]+\.(zip|tar\.gz)$ ]]
+          printf 'file=%s\n' "$file" >> "$GITHUB_OUTPUT"
+      - name: Package the Unix helper
+        if: runner.os != 'Windows'
+        shell: bash
+        env:
+          ASSET: ${{ steps.asset.outputs.file }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          mkdir -p packages
+          COPYFILE_DISABLE=1 tar --format ustar -czf "packages/$ASSET" -C "target/$TARGET/release" tracvpn-helper
+          cd packages
+          shasum -a 256 "$ASSET" | tee SHA256SUMS
+      - name: Package the Windows helper with Wintun 0.14.1
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          ASSET: ${{ steps.asset.outputs.file }}
+          TARGET: ${{ matrix.target }}
+          WINTUN_ARCH: ${{ matrix.wintun-arch }}
+          WINTUN_DLL_SHA256: ${{ matrix.wintun-sha256 }}
+        run: |
+          $wintunSha256 = '07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51'
+          Invoke-WebRequest 'https://www.wintun.net/builds/wintun-0.14.1.zip' -OutFile 'wintun.zip'
+          if ((Get-FileHash 'wintun.zip' -Algorithm SHA256).Hash -ne $wintunSha256) {
+            throw 'Wintun archive checksum mismatch'
+          }
+          Expand-Archive -LiteralPath 'wintun.zip' -DestinationPath 'wintun-unpacked'
+          $dll = "wintun-unpacked/wintun/bin/$env:WINTUN_ARCH/wintun.dll"
+          if ((Get-FileHash $dll -Algorithm SHA256).Hash -ne $env:WINTUN_DLL_SHA256) {
+            throw 'Wintun DLL checksum mismatch'
+          }
+          New-Item -ItemType Directory -Path 'packages', 'stage' | Out-Null
+          Copy-Item "target/$env:TARGET/release/tracvpn-helper.exe" 'stage/'
+          Copy-Item $dll 'stage/wintun.dll'
+          Copy-Item 'wintun-unpacked/wintun/LICENSE.txt' 'stage/Wintun-LICENSE.txt'
+          Copy-Item '../LICENSE' 'stage/LICENSE'
+          $archive = "packages/$env:ASSET"
+          Compress-Archive -Path 'stage/*' -DestinationPath $archive
+          $hash = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $env:ASSET" | Tee-Object -FilePath 'packages/SHA256SUMS'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: helper-${{ matrix.platform }}
+          path: helper/packages/
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+
+  release:
+    name: Attest and attach release assets
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    concurrency:
+      group: helper-release-${{ github.ref }}
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: helper-*
+          path: artifacts
+      - name: Prepare SHA256SUMS and the detached AgentHub manifest
+        shell: bash
+        run: |
+          jq -e --arg repo "$GITHUB_REPOSITORY" --arg tag "$GITHUB_REF_NAME" --slurpfile package package.json '
+            (.source.repo | ascii_downcase) == ($repo | ascii_downcase) and
+            .source.tag == $tag and ("v" + .version) == $tag and .version == $package[0].version
+          ' agenthub.json >/dev/null
+          source_archive=$(mktemp)
+          trap 'rm -f "$source_archive"' EXIT
+          # AgentHub downloads this exact source archive endpoint.
+          tag=$(jq -rn --arg tag "$GITHUB_REF_NAME" '$tag | @uri')
+          curl --fail --silent --show-error --location --retry 3 \
+            "https://codeload.github.com/$GITHUB_REPOSITORY/legacy.tar.gz/refs/tags/$tag" \
+            --output "$source_archive"
+          python3 - "$source_archive" <<'PY'
+          from hashlib import sha256
+          import json
+          from pathlib import Path
+          from shutil import copyfile
+          import sys
+
+          manifest = json.loads(Path('agenthub.json').read_text(encoding='utf-8'))
+          assets = manifest['runtime']['assets']
+          platforms = {'win32-x64', 'win32-arm64', 'darwin-x64', 'darwin-arm64', 'linux-x64', 'linux-arm64'}
+          if set(assets) != platforms or len({asset['file'] for asset in assets.values()}) != len(platforms):
+              raise SystemExit('Expected six distinct helper archives')
+
+          release = Path('release')
+          release.mkdir()
+          checksums = []
+          for platform, asset in sorted(assets.items()):
+              artifact = Path('artifacts') / f'helper-{platform}'
+              archive = artifact / asset['file']
+              digest = sha256(archive.read_bytes()).hexdigest()
+              checksum = f'{digest}  {archive.name}\n'
+              if (artifact / 'SHA256SUMS').read_text(encoding='utf-8') != checksum:
+                  raise SystemExit(f'Artifact checksum mismatch for {archive.name}')
+              if asset.get('sha256', digest) != digest:
+                  raise SystemExit(f'Tagged manifest checksum mismatch for {archive.name}')
+              asset['sha256'] = digest
+              copyfile(archive, release / archive.name)
+              checksums.append(checksum)
+
+          manifest['source']['sha256'] = sha256(Path(sys.argv[1]).read_bytes()).hexdigest()
+          (release / 'agenthub.json').write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8')
+          (release / 'SHA256SUMS').write_text(''.join(checksums), encoding='utf-8')
+          PY
+          cd release
+          cat SHA256SUMS
+          shasum -a 256 --check --strict SHA256SUMS
+      - name: Attest the release artifacts
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            release/*.tar.gz
+            release/*.zip
+            release/SHA256SUMS
+            release/agenthub.json
+      - name: Attach assets to the tagged release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          files=(release/*.tar.gz release/*.zip release/SHA256SUMS release/agenthub.json)
+          if existing=$(gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name'); then
+            prior=$(mktemp -d)
+            pending=()
+            for path in "${files[@]}"; do
+              file=${path##*/}
+              if grep -Fxq "$file" <<< "$existing"; then
+                gh release download "$GITHUB_REF_NAME" --pattern "$file" --dir "$prior"
+                cmp "$path" "$prior/$file"
+              else
+                pending+=("$path")
+              fi
+            done
+            if (( ${#pending[@]} )); then
+              gh release upload "$GITHUB_REF_NAME" "${pending[@]}"
+            fi
+          else
+            gh release create "$GITHUB_REF_NAME" --verify-tag --draft --generate-notes "${files[@]}"
+          fi

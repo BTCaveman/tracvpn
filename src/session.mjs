@@ -1,11 +1,12 @@
 // A running connection: the local SOCKS5 proxy for one plan, kept alive across the plan's tranches.
 //
 // Every 30 seconds it reads the chain epoch and, when the next tranche is about to begin (REVEAL_LEAD_EPOCHS before
-// its start), hands that tranche's secret to the exit, and only then. That staging is what limits an exit that stops
-// serving to the tranche in progress: the client keeps every later secret, and refunds those locks.
+// its start), tests traffic through the exit before revealing the tranche's secret. A failed test can be retried
+// while the reveal window is open. Locks the exit never claims can be refunded.
 import { Client } from './client.mjs';
-import { trancheWindow, REVEAL_LEAD_EPOCHS } from './plans.mjs';
+import { trancheWindow, REVEAL_LEAD_EPOCHS, MIN_CLAIM_MARGIN_EPOCHS } from './plans.mjs';
 import { clean } from './text.mjs';
+import { withheldPart } from './servicecheck.mjs';
 
 export class PlanSession {
   constructor({ app, planId, port = 1080, auth = null, onEvent = () => {}, tickMs = 30_000 }) {
@@ -21,6 +22,7 @@ export class PlanSession {
     this.cutoff = null;     // BigInt epoch the current admission lasts until
     this.joinedLock = null; // the latest lock this run is admitted on (used to re-join)
     this.joined = new Set(); // every lock this run is admitted on
+    this.ticking = null;
   }
 
   async #ctx() {
@@ -38,11 +40,11 @@ export class PlanSession {
     this.client.onRejoin = async () => {
       const { record: r } = await this.#ctx();
       const t = r.tranches.find(x => x.lockId === this.joinedLock);
-      return t ? { lockId: t.lockId, devices: r.devices, salt: r.salt } : null;
+      return t ? { lockId: t.lockId, devices: r.devices, salt: r.salt, ...(t.md && { md: t.md }) } : null;
     };
     try {
       const first = await this.tick();
-      if (!first.admitted) throw new Error(first.reason ?? 'The exit did not accept the plan.');
+      if (!first.admitted) throw Object.assign(new Error(first.reason ?? 'The exit did not accept the plan.'), { code: first.code });
       await this.client.listenSocks({ host: '127.0.0.1', port: this.port, auth: this.auth });
     } catch (err) {
       await this.stop();
@@ -54,11 +56,18 @@ export class PlanSession {
   }
 
   /** Make sure this device is admitted for the tranche in force, and activate the next one when it is due. */
-  async tick() {
+  tick() {
+    if (!this.ticking) this.ticking = this.#tick().finally(() => { this.ticking = null; });
+    return this.ticking;
+  }
+
+  async #tick() {
+    const client = this.client;
     const { store, record, rail } = await this.#ctx();
     const now = await rail.currentEpoch();
     let admitted = this.cutoff !== null && now < this.cutoff;
     let reason = null;
+    let code = null;
     for (const t of [...record.tranches].sort((a, b) => a.k - b.k)) {
       if (!t.lockId || t.state === 'refunded') continue;
       const w = trancheWindow(record.start, record.p, t.k);
@@ -68,10 +77,23 @@ export class PlanSession {
       if (this.joined.has(t.lockId)) continue;
       const withSecret = t.state !== 'active' && t.secret;
       if (t.state !== 'active' && !t.secret && t.state !== 'shared') continue;
-      if (withSecret && now >= w.refundEpoch) { reason = `Part ${t.k + 1} was not activated in time; it can be refunded.`; continue; }
-      const res = await this.client.subscribe({ lockId: t.lockId, ...(withSecret && { secret: t.secret }), devices: record.devices, salt: record.salt });
+      const tooLate = epoch => epoch + BigInt(MIN_CLAIM_MARGIN_EPOCHS) > w.refundEpoch;
+      const lateReason = `Part ${t.k + 1} was not activated in time. It can be refunded from epoch ${w.refundEpoch}.`;
+      if (withSecret && tooLate(now)) { reason = lateReason; continue; }
+      const update = change => store.update(all => change(all[this.planId].tranches.find(x => x.k === t.k)));
+      if (this.client !== client) break;
+      const res = await client.subscribe({ lockId: t.lockId, ...(withSecret && { secret: t.secret }), devices: record.devices, salt: record.salt, ...(t.md && { md: t.md }) }, {
+        testBeforePaying: this.app.config().plans?.testBeforePaying !== false,
+        alreadyAdmitted: admitted,
+        beforeReveal: async () => {
+          if (tooLate(await rail.currentEpoch())) return { ok: false, code: 'rejected', error: lateReason };
+          if (this.client !== client) return { ok: false, code: 'closed', error: 'The connection stopped.' };
+          update(x => { x.revealed = true; delete x.withheld; });
+          return null;
+        },
+      });
       if (res?.ok === true) {
-        if (withSecret) store.update(all => { all[this.planId].tranches.find(x => x.k === t.k).state = 'active'; });
+        if (withSecret) update(x => { x.state = 'active'; delete x.withheld; });
         const cutoff = /^\d{1,19}$/.test(res.cutoffEpoch ?? '') ? BigInt(res.cutoffEpoch) : w.cutoff;
         if (this.cutoff === null || cutoff > this.cutoff) this.cutoff = cutoff;
         this.joinedLock = t.lockId;
@@ -80,19 +102,30 @@ export class PlanSession {
         this.onEvent({ type: withSecret ? 'activated' : 'joined', k: t.k, cutoffEpoch: this.cutoff.toString() });
       } else {
         reason = clean(res?.error) || 'The exit did not accept the plan.';
-        this.onEvent({ type: 'refused', k: t.k, code: clean(res?.code, 32), error: reason });
+        code = clean(res?.code, 32);
+        let withheld = null;
+        if (res?.withheld === true) {
+          update(x => { if (!x.revealed && x.state === 'locked') x.withheld = code; });
+          withheld = withheldPart(store.get(this.planId).tranches.find(x => x.k === t.k), now);
+          if (withheld) {
+            const pay = withheld.priorReleaseUnknown ? `Part ${t.k + 1}'s secret was withheld on this attempt.` : `Part ${t.k + 1} was not paid.`;
+            reason += ` ${pay} If it stays in escrow, refund from epoch ${withheld.refundableFromEpoch}${withheld.refundableAt ? ` (about ${withheld.refundableAt})` : ''}.`;
+          }
+        }
+        this.onEvent({ type: 'refused', k: t.k, code, error: reason, ...(withheld && { withheld }) });
       }
     }
     if (!admitted && !reason) reason = 'No part of this plan is in force now.';
-    return { admitted, reason, epoch: now.toString(), cutoffEpoch: this.cutoff?.toString() ?? null };
+    return { admitted, reason, code, epoch: now.toString(), cutoffEpoch: this.cutoff?.toString() ?? null };
   }
 
   async stop() {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
-    await this.client?.close().catch(() => {});
-    await this.dht?.destroy({ force: true }).catch(() => {});
+    const client = this.client;
     this.client = null;
+    await client?.close().catch(() => {});
+    await this.dht?.destroy({ force: true }).catch(() => {});
     this.dht = null;
   }
 }

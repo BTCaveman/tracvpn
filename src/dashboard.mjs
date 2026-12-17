@@ -1,212 +1,131 @@
-// trac-kit 1.0.0 src/dashboard.mjs sha256:70c94073e17dfb73 (shared code: edit it in trac-kit, then run its sync.mjs)
-// Owner dashboard: a local web page served on 127.0.0.1, shared by Gib Job, Agent Credit and TracVPN.
+// The local dashboard: a page for the person at this computer, served by the daemon on 127.0.0.1 only.
 //
-// Security model
-// - Binds 127.0.0.1 only. Requests whose Host header is not this loopback address are refused (DNS rebinding).
-// - Static files carry no data. Every /api call needs a session token in the Authorization header. The token is
-//   never a cookie, so other sites cannot ride on it (no CSRF), and there are no CORS headers.
-// - A session starts from a one-time ticket that expires in 60 seconds. Only the app's owner can get one: AgentHub
-//   asks for it through the app's private control channel (`gibjob open` / `agentcredit open`).
-// - The page receives the session in the URL fragment, which browsers never send to servers or in Referer headers.
-// - Strict CSP: scripts and connections to this origin only. Only the AgentHub page that started the app (its exact
-//   origin, from AGENT_HUB_ORIGIN) may frame it; otherwise no other page may.
+// Sign-in: AgentHub runs `tracvpn dashboard` (manifest dashboard.ticket), which asks the daemon for a one-time ticket
+// over the control API and prints http://127.0.0.1:<port>/auth?t=<ticket>. Opening it sets an HttpOnly, SameSite=Strict
+// session cookie and redirects to the page. Tickets last 60 s and work once.
+//
+// Every API call needs the session cookie, the header `x-tracvpn: 1` (a cross-site form or image cannot send it), a
+// loopback Host (no DNS rebinding) and, when the browser says so, a same-origin request. The page runs under a strict
+// CSP and may only be framed by AgentHub's own origin (AGENT_HUB_ORIGIN). The dashboard can do what the person can:
+// money actions carry the exact amount the person confirmed, and are checked again by the daemon.
 import { createServer } from 'node:http';
+import { readFile } from 'node:fs/promises';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { existsSync, readFileSync, writeFileSync, renameSync } from 'node:fs';
-import { join, extname } from 'node:path';
+import { join, normalize, extname } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
+const UI_DIR = fileURLToPath(new URL('../ui/', import.meta.url));
 const TICKET_MS = 60_000;
-const SESSION_MS = 12 * 3600_000;
+const MAX_TICKETS = 16;
 const MAX_BODY = 64 * 1024;
-const MAX_PREFS = 128 * 1024;
-const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml' };
-const CSP_BASE = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; " +
-  "font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
+const COOKIE = 'tracvpn_session';
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.json': 'application/json', '.woff2': 'font/woff2' };
 
-/**
- * The AgentHub page that may show this dashboard in a frame. AgentHub passes its exact origin to the apps it starts
- * (AGENT_HUB_ORIGIN) and only frames a dashboard whose frame-ancestors names that origin. Anything else: no framing.
- */
-export function hubEmbedder(origin = process.env.AGENT_HUB_ORIGIN) {
-  const m = /^http:\/\/(?:127\.0\.0\.1|localhost):([1-9]\d{0,4})$/.exec(origin ?? '');
-  return m && Number(m[1]) <= 65535 ? m[0] : null;
-}
+// Dashboard methods and the daemon methods they call. Nothing else is reachable.
+export const DASHBOARD_METHODS = Object.freeze([
+  'overview', 'status', 'directory', 'exits', 'exitInfo', 'quote', 'plans', 'refundQuote', 'completeQuote', 'tipQuote', 'tips', 'settings', 'job', 'doctor', 'relays', 'helperStatus', 'leakCheck',
+  'exitStatus', 'exitInvites', 'relayStatus', 'sharePlan',
+  'connect', 'disconnect', 'saveExit', 'recover', 'setSetting', 'setEverything', 'helperInstall', 'helperUninstall', 'exitInvite', 'removeExit', 'addSharedPlan',
+  'buy', 'renew', 'complete', 'refund', 'tip',
+]);
+const MONEY = new Set(['buy', 'renew', 'complete', 'refund', 'tip']);
 
-const same = (a, b) => {
-  const x = Buffer.from(String(a)), y = Buffer.from(String(b));
-  return x.length === y.length && timingSafeEqual(x, y);
+const equal = (a, b) => {
+  const x = Buffer.from(String(a ?? '')), y = Buffer.from(String(b ?? ''));
+  return x.length === y.length && x.length > 0 && timingSafeEqual(x, y);
 };
 
-/**
- * @param {object} o
- * @param {string} o.data       app data folder (prefs are stored there as dashboard-prefs.json, 0600)
- * @param {number} o.port       loopback port
- * @param {string} o.uiDir      folder with the page files
- * @param {Record<string, Function>} o.api   name -> async (params) => result
- * @param {object} [o.info]     static facts the page may read (name, version)
- * @param {object} [o.files]    optional file transfer: { maxBytes, upload(name, bytes), download(params) -> { bytes, type, name } }
- *                              (POST /upload with raw bytes and an X-File-Name header; POST /download with JSON).
- *                              Downloads are served as attachments; only png, jpeg, gif and webp keep their image type.
- */
-export async function serveDashboard({ data, port, uiDir, api, info = {}, files: transfer = null, embedder = hubEmbedder() }) {
-  const CSP = CSP_BASE + (embedder ? ' ' + embedder : '');
-  const tickets = new Map();   // ticket -> expiresAt
-  const sessions = new Map();  // token -> expiresAt
-  const prefsFile = join(data, 'dashboard-prefs.json');
-  const files = new Map();
-  for (const name of ['index.html', 'core.css', 'core.js', 'app.css', 'app.js', 'icon.svg']) {
-    const path = join(uiDir, name);
-    if (existsSync(path)) files.set('/' + name, { body: readFileSync(path), type: TYPES[extname(name)] });
-  }
-  files.set('/', files.get('/index.html'));
+export async function serveDashboard(daemon, { hubOrigin = process.env.AGENT_HUB_ORIGIN, log = () => {} } = {}) {
+  const hub = /^http:\/\/(127\.0\.0\.1|localhost):([1-9]\d{0,4})$/.exec(String(hubOrigin ?? ''))?.[0] ?? null;
+  const csp = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'; "
+    + `frame-ancestors ${hub ? `'self' ${hub}` : "'self'"}`;
+  const session = randomBytes(32).toString('base64url'); // one per daemon run: a restart signs the page out
+  const tickets = new Map();
+  let port = 0;
 
-  let actualPort = port;
-  const allowedHost = host => host === `127.0.0.1:${actualPort}` || host === `localhost:${actualPort}`;
-  const sweep = () => {
+  const issueTicket = () => {
     const now = Date.now();
-    for (const [k, exp] of tickets) if (exp < now) tickets.delete(k);
-    for (const [k, exp] of sessions) if (exp < now) sessions.delete(k);
+    for (const [t, until] of tickets) if (until <= now) tickets.delete(t);
+    while (tickets.size >= MAX_TICKETS) tickets.delete(tickets.keys().next().value);
+    const t = randomBytes(32).toString('base64url');
+    tickets.set(t, now + TICKET_MS);
+    return t;
+  };
+  const redeem = t => {
+    for (const [k, until] of tickets) {
+      if (!equal(t, k)) continue;
+      tickets.delete(k);
+      return until > Date.now();
+    }
+    return false;
   };
 
-  const readPrefs = () => {
-    try { return existsSync(prefsFile) ? JSON.parse(readFileSync(prefsFile, 'utf8')) : {}; } catch { return {}; }
-  };
-  const writePrefs = prefs => {
-    if (!prefs || typeof prefs !== 'object' || Array.isArray(prefs)) throw new Error('Preferences must be an object.');
-    const text = JSON.stringify(prefs);
-    if (text.length > MAX_PREFS) throw new Error('Preferences are too large.');
-    writeFileSync(prefsFile + '.tmp', text, { mode: 0o600 });
-    renameSync(prefsFile + '.tmp', prefsFile);
-    return { saved: true };
+  const headers = extra => ({ 'Content-Security-Policy': csp, 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'Cross-Origin-Resource-Policy': 'same-origin', ...extra });
+  const json = (res, status, body) => {
+    let text;
+    try { text = JSON.stringify(body); } catch { status = 500; text = JSON.stringify({ error: 'The answer could not be encoded.', code: 'error' }); }
+    res.writeHead(status, headers({ 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }));
+    res.end(text);
   };
 
   const server = createServer(async (req, res) => {
-    const send = (status, body, type = 'application/json', extra = {}) => {
-      res.writeHead(status, {
-        'content-type': type, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff',
-        'referrer-policy': 'no-referrer', 'content-security-policy': CSP, 'cross-origin-resource-policy': 'same-origin', ...extra,
-      });
-      res.end(type === 'application/json' ? JSON.stringify(body) : body);
-    };
-    if (!allowedHost(req.headers.host ?? '')) return send(403, { error: 'Forbidden host.' });
-    let url;
-    try { url = new URL(req.url, `http://127.0.0.1:${actualPort}`); } catch { return send(400, { error: 'Bad request.' }); }
-    sweep();
-
-    if (req.method === 'GET' && url.pathname === '/auth') {
-      const ticket = url.searchParams.get('ticket') ?? '';
-      const exp = tickets.get(ticket);
-      tickets.delete(ticket);
-      if (!exp || exp < Date.now()) {
-        return send(401, '<!doctype html><meta charset="utf-8"><title>Link expired</title><link rel="stylesheet" href="/core.css">' +
-          '<p class="expired">This sign-in link has expired or was already used. Open the dashboard again from AgentHub.</p>',
-        'text/html; charset=utf-8');
-      }
-      const token = randomBytes(32).toString('base64url');
-      sessions.set(token, Date.now() + SESSION_MS);
-      return send(302, '', 'text/plain', { location: '/#s=' + token });
-    }
-
-    if ((req.method === 'GET' || req.method === 'HEAD') && files.has(url.pathname)) {
-      const file = files.get(url.pathname);
-      if (req.method === 'HEAD') return send(200, '', file.type); // AgentHub probes the page's headers before framing it
-      return send(200, file.body, file.type);
-    }
-
-    const signedIn = () => {
-      const auth = (req.headers.authorization ?? '').replace(/^Bearer /, '');
-      const exp = [...sessions.entries()].find(([k]) => same(k, auth))?.[1];
-      if (!exp || exp < Date.now()) return false;
-      sessions.set(auth, Date.now() + SESSION_MS); // sliding
-      return true;
-    };
-
-    if (transfer && (url.pathname === '/upload' || url.pathname === '/download')) {
-      if (req.method !== 'POST') return send(405, { error: 'Use POST.' });
-      if (!signedIn()) return send(401, { error: 'Session expired. Open the dashboard again from AgentHub.' });
-      try {
-        if (url.pathname === '/upload') {
-          if (!(req.headers['content-type'] ?? '').startsWith('application/octet-stream')) return send(415, { error: 'Send the file bytes.' });
-          let name;
-          try { name = decodeURIComponent(String(req.headers['x-file-name'] ?? '')); } catch { return send(400, { error: 'Bad file name.' }); }
-          const chunks = [];
-          let size = 0;
-          for await (const chunk of req) {
-            size += chunk.length;
-            if (size > transfer.maxBytes) return send(413, { error: `Files are at most ${Math.round(transfer.maxBytes / 1e5) / 10} MB.` });
-            chunks.push(chunk);
-          }
-          return send(200, { result: await transfer.upload(name, Buffer.concat(chunks)) });
+    try {
+      const host = String(req.headers.host ?? '');
+      if (host !== `127.0.0.1:${port}` && host !== `localhost:${port}`) return json(res, 421, { error: 'Wrong host.' });
+      const url = new URL(req.url, `http://${host}`);
+      const path = url.pathname;
+      if (path === '/auth' && req.method === 'GET') {
+        if (!redeem(url.searchParams.get('t') ?? '')) {
+          res.writeHead(401, headers({ 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' }));
+          return res.end('This sign-in link was used or has expired. Open TracVPN from AgentHub again.');
         }
-        const chunks = [];
-        let size = 0;
-        for await (const chunk of req) {
-          size += chunk.length;
-          if (size > MAX_BODY) return send(413, { error: 'Request too large.' });
-          chunks.push(chunk);
-        }
-        const file = await transfer.download(JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'));
-        const type = /^image\/(png|jpeg|gif|webp)$/.test(file.type) ? file.type : 'application/octet-stream';
-        return send(200, file.bytes, type, {
-          'content-disposition': `attachment; filename*=UTF-8''${encodeURIComponent(file.name ?? 'file')}`,
-          'content-security-policy': "default-src 'none'; sandbox",
-        });
-      } catch (error) {
-        return send(400, { error: error.message });
+        res.writeHead(303, headers({ 'Set-Cookie': `${COOKIE}=${session}; Path=/; HttpOnly; SameSite=Strict`, Location: '/', 'Cache-Control': 'no-store' }));
+        return res.end();
       }
-    }
-
-    if (url.pathname.startsWith('/api/')) {
-      if (req.method !== 'POST') return send(405, { error: 'Use POST.' });
-      if (!signedIn()) return send(401, { error: 'Session expired. Open the dashboard again from AgentHub.' });
-      if (!(req.headers['content-type'] ?? '').startsWith('application/json')) return send(415, { error: 'Send JSON.' });
-      // Join raw bytes before decoding, so a multi-byte character split across chunks stays intact.
+      if (!path.startsWith('/api/')) return staticFile(req, res, path, headers);
+      const cookie = String(req.headers.cookie ?? '').split(';').map(c => c.trim()).find(c => c.startsWith(COOKIE + '='))?.slice(COOKIE.length + 1);
+      if (!equal(cookie, session)) return json(res, 401, { error: 'Session ended. Reopen TracVPN from AgentHub.', code: 'signed_out' });
+      const site = req.headers['sec-fetch-site'];
+      if (site && site !== 'same-origin') return json(res, 403, { error: 'Cross-site request.', code: 'forbidden' });
+      const origin = req.headers.origin;
+      if (origin && origin !== `http://${host}`) return json(res, 403, { error: 'Cross-origin request.', code: 'forbidden' });
+      if (req.headers['x-tracvpn'] !== '1' || req.method !== 'POST') return json(res, 403, { error: 'Not allowed.', code: 'forbidden' });
+      const method = path.slice('/api/'.length);
+      if (!DASHBOARD_METHODS.includes(method)) return json(res, 404, { error: 'Unknown method.', code: 'not_found' });
       const chunks = [];
       let size = 0;
-      for await (const chunk of req) {
-        size += chunk.length;
-        if (size > MAX_BODY) return send(413, { error: 'Request too large.' });
-        chunks.push(chunk);
-      }
-      const body = Buffer.concat(chunks).toString('utf8');
-      let params;
-      try { params = body ? JSON.parse(body) : {}; } catch { return send(400, { error: 'Invalid JSON.' }); }
-      if (!params || typeof params !== 'object' || Array.isArray(params)) return send(400, { error: 'Send a JSON object.' });
-      const name = url.pathname.slice(5);
+      for await (const c of req) { size += c.length; if (size > MAX_BODY) return json(res, 413, { error: 'Request too large.' }); chunks.push(c); }
+      let params = {};
+      if (size) { try { params = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { return json(res, 400, { error: 'Invalid JSON.', code: 'bad_request' }); } }
+      if (!params || typeof params !== 'object' || Array.isArray(params)) params = {};
       try {
-        if (name === 'info') return send(200, { result: info });
-        if (name === 'prefs.get') return send(200, { result: readPrefs() });
-        if (name === 'prefs.set') return send(200, { result: writePrefs(params.prefs) });
-        if (!Object.hasOwn(api, name)) return send(404, { error: 'Unknown call.' });
-        return send(200, { result: await api[name](params) });
-      } catch (error) {
-        return send(400, { error: error.message });
+        const result = MONEY.has(method) ? daemon.startJob(method, params) : await daemon[method](params);
+        return json(res, 200, { result });
+      } catch (err) {
+        return json(res, 400, { error: String(err?.message ?? err).slice(0, 600), code: err?.code ?? 'error' });
       }
+    } catch (err) {
+      log(`dashboard: ${err?.message ?? err}`);
+      if (!res.headersSent) json(res, 500, { error: 'The dashboard failed to answer.' });
     }
-    return send(404, { error: 'Not found.' });
   });
-
-  await new Promise((resolve, reject) => {
-    server.once('error', error => reject(error.code === 'EADDRINUSE'
-      ? new Error(`Dashboard port ${port} is in use. Set another with: config dashboard.port <port>`) : error));
-    server.listen(port, '127.0.0.1', resolve);
-  });
-  actualPort = server.address().port;
-  const timer = setInterval(sweep, 60_000);
-  timer.unref();
-
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  port = server.address().port;
   return {
-    port: actualPort,
-    /** One-time sign-in link for the local owner. */
-    ticket() {
-      const ticket = randomBytes(24).toString('base64url');
-      tickets.set(ticket, Date.now() + TICKET_MS);
-      return { url: `http://127.0.0.1:${actualPort}/auth?ticket=${ticket}`, expiresIn: TICKET_MS / 1000 };
-    },
-    close: () => new Promise(resolve => {
-      clearInterval(timer);
-      server.close(() => resolve());
-      server.closeAllConnections?.();
-    }),
+    port,
+    ticketUrl: () => ({ url: `http://127.0.0.1:${port}/auth?t=${issueTicket()}`, expiresIn: TICKET_MS / 1000 }),
+    close: () => new Promise(resolve => { server.close(() => resolve()); server.closeAllConnections?.(); }),
   };
+}
+
+async function staticFile(req, res, path, headers) {
+  if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405, headers({ Allow: 'GET' })); return res.end(); }
+  const rel = path === '/' ? 'index.html' : decodeURIComponent(path.slice(1));
+  const file = normalize(join(UI_DIR, rel));
+  const type = TYPES[extname(file)];
+  if (!file.startsWith(UI_DIR) || !type || rel.includes('\0')) { res.writeHead(404, headers({ 'Content-Type': 'text/plain' })); return res.end('Not found.'); }
+  let body;
+  try { body = await readFile(file); } catch { res.writeHead(404, headers({ 'Content-Type': 'text/plain' })); return res.end('Not found.'); }
+  res.writeHead(200, headers({ 'Content-Type': type, 'Cache-Control': 'no-cache' }));
+  res.end(req.method === 'HEAD' ? undefined : body);
 }

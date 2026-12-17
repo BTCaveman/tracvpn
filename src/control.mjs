@@ -9,11 +9,11 @@ import { writeJsonPrivate } from './store.mjs';
 const controlFile = data => join(data, 'control.json');
 
 export const METHODS = {
-  read: ['status', 'doctor', 'exits', 'exitInfo', 'quote', 'plans', 'refundQuote', 'panel', 'tipQuote', 'tips', 'directory', 'usd', 'agentSpend', 'checkIp'],
-  // The owner's one-time dashboard sign-in link (tracvpn open, which AgentHub runs). No MCP tool calls it.
-  owner: ['dashboardTicket'],
-  write: ['connect', 'disconnect', 'saveExit', 'recover'],
-  money: ['buy', 'renew', 'refund', 'tip'],
+  read: ['status', 'doctor', 'exits', 'exitInfo', 'quote', 'plans', 'refundQuote', 'completeQuote', 'panel', 'tipQuote', 'tips', 'directory', 'overview', 'settings', 'dashboardTicket', 'relays', 'helperStatus', 'leakCheck',
+    'exitStatus', 'exitInvites', 'relayStatus', 'sharePlan'],
+  write: ['connect', 'disconnect', 'saveExit', 'recover', 'setEverything', 'helperInstall', 'helperUninstall',
+    'configure', 'exitSetup', 'exitInvite', 'relaySetup', 'removeExit', 'addSharedPlan'],
+  money: ['buy', 'renew', 'complete', 'refund', 'tip', 'setLimit'],
 };
 const ALLOWED = new Set(Object.values(METHODS).flat());
 
@@ -42,13 +42,9 @@ export async function serveControl(node, { data, onShutdown }) {
       return onShutdown?.();
     }
     if (typeof request?.method !== 'string' || !ALLOWED.has(request.method)) return reply(404, { error: 'Unknown method.' });
-    const raw = request.params && typeof request.params === 'object' && !Array.isArray(request.params) ? request.params : {};
-    // _agent names the agent (MCP client) behind a money call, for the agent spending limits; nothing else reads it.
-    const { _agent, ...params } = raw;
-    if (typeof node[request.method] !== 'function') return reply(404, { error: request.method === 'dashboardTicket' ? 'The dashboard is not running.' : 'Unknown method.' });
-    const money = METHODS.money.includes(request.method) && typeof node.agentMoney === 'function';
+    const params = request.params && typeof request.params === 'object' && !Array.isArray(request.params) ? request.params : {};
     try {
-      reply(200, { result: await (money ? node.agentMoney(request.method, { ...params, _agent }) : node[request.method](params)) });
+      reply(200, { result: await node[request.method](params) });
     } catch (error) {
       reply(400, { error: error.message, code: error.code ?? 'error' });
     }

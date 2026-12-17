@@ -1,0 +1,39 @@
+[package]
+name = "tracvpn-helper"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[dependencies]
+libc = "=0.2.191"
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"
+tokio = { version = "=1.54.2", features = ["rt-multi-thread", "macros", "net", "time", "io-util", "sync", "signal"] }
+tun = { version = "=0.8.17", features = ["async"] }
+tun2proxy = { version = "=0.8.9", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+windows-service = "=0.8.1"
+windows-sys = { version = "=0.61.2", features = [
+  "Win32_Foundation",
+  "Win32_NetworkManagement_IpHelper",
+  "Win32_NetworkManagement_Ndis",
+  "Win32_Networking_WinSock",
+  "Win32_Security",
+  "Win32_Security_Authorization",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Com",
+  "Win32_System_Registry",
+
+  "Win32_System_Threading",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
+] }
+sha2 = "=0.10.9"
+base64 = "=0.22.1"
+libloading = "=0.9.1"
+
+
+[profile.release]
+strip = "symbols"

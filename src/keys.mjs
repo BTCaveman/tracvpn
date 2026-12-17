@@ -21,7 +21,7 @@ export function loadOrCreateKeyPair(file) {
   const tmp = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
   const body = JSON.stringify({ publicKey: kp.publicKey.toString('hex'), secretKey: kp.secretKey.toString('hex') });
   writeFileSync(tmp, body, { mode: 0o600, flag: 'wx' });
-  const fd = openSync(tmp, 'r');
+  const fd = openSync(tmp, 'r+'); // r+: Windows refuses fsync on a read-only handle
   try { fsyncSync(fd); } finally { closeSync(fd); }
   // link, not rename: if another process created the key meanwhile, keep theirs instead of replacing it.
   try { linkSync(tmp, file); } catch (err) { if (err.code !== 'EEXIST') { rmSync(tmp, { force: true }); throw err; } }
@@ -39,7 +39,10 @@ export function readKeyPair(file) {
     }
   }
   let data;
-  try { data = JSON.parse(readFileSync(file, 'utf8')); } catch { throw new Error(`Key file ${file} is unreadable.`); }
+  try { data = JSON.parse(readFileSync(file, 'utf8')); } catch (err) {
+    if (err.code === 'ENOENT') throw err; // missing (on Windows no stat ran first): loadOrCreateKeyPair creates it
+    throw new Error(`Key file ${file} is unreadable.`);
+  }
   if (!HEX(32).test(data?.publicKey ?? '') || !HEX(64).test(data?.secretKey ?? '')) throw new Error(`Key file ${file} is malformed.`);
   const publicKey = Buffer.from(data.publicKey, 'hex');
   const secretKey = Buffer.from(data.secretKey, 'hex');

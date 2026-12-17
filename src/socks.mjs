@@ -1,4 +1,5 @@
-// Minimal SOCKS5 (RFC 1928) server side: CONNECT only, IPv4 / domain / IPv6 addresses. No authentication, or
+// Minimal SOCKS5 (RFC 1928) server side: CONNECT, and UDP ASSOCIATE when the caller allows it (0.7+), IPv4 / domain /
+// IPv6 addresses. No authentication, or
 // username/password (RFC 1929) when `auth` is given, so other local users and programs cannot ride on the plan.
 // Domain names are passed to the exit unresolved, so DNS happens at the exit (no local DNS leak).
 import net from 'node:net';
@@ -17,6 +18,7 @@ export function repFor(code) {
     case 'refused': return REP.refused;
     case 'timeout': return REP.ttlExpired;
     case 'unreachable': return REP.netUnreachable;
+    case 'udp_off': return REP.cmdUnsupported;
     default: return REP.failure;
   }
 }
@@ -27,7 +29,7 @@ export const reply = rep => Buffer.from([0x05, rep, 0x00, 0x01, 0, 0, 0, 0, 0, 0
  * Run the SOCKS5 greeting and request on `reader` (a ByteReader over the client socket).
  * Resolves { host, port } for a CONNECT; otherwise writes the proper refusal and rejects.
  */
-export async function socksHandshake(socket, reader, { auth = null } = {}) {
+export async function socksHandshake(socket, reader, { auth = null, udp = false } = {}) {
   const [ver, nmethods] = await reader.read(2);
   if (ver !== 0x05) throw new Error('Not SOCKS5.');
   const methods = await reader.read(nmethods);
@@ -61,9 +63,25 @@ export async function socksHandshake(socket, reader, { auth = null } = {}) {
     host = groups.join(':');
   } else { socket.end(reply(REP.atypUnsupported)); throw new Error('Unsupported address type.'); }
   const port = (await reader.read(2)).readUInt16BE(0);
-  if (cmd !== 0x01) { socket.end(reply(REP.cmdUnsupported)); throw new Error('Only CONNECT is supported.'); }
+  if (cmd !== 0x01 && !(cmd === 0x03 && udp)) { socket.end(reply(REP.cmdUnsupported)); throw new Error('This command is not supported.'); }
   if (atyp === 0x04 && !net.isIPv6(host)) { socket.end(reply(REP.failure)); throw new Error('Bad IPv6 address.'); }
-  return { host, port };
+  return { host, port, cmd: cmd === 0x03 ? 'udp' : 'connect' };
+}
+
+/** The success reply for UDP ASSOCIATE: where the client sends its datagrams (BND.ADDR / BND.PORT). */
+export function udpReply(address, port) {
+  const p = Buffer.alloc(2);
+  p.writeUInt16BE(port, 0);
+  if (net.isIPv6(address)) {
+    const b = Buffer.alloc(16);
+    const groups = address.split('::');
+    const head = groups[0] ? groups[0].split(':') : [];
+    const tail = groups.length > 1 && groups[1] ? groups[1].split(':') : [];
+    const all = groups.length > 1 ? [...head, ...Array(8 - head.length - tail.length).fill('0'), ...tail] : head;
+    all.forEach((g, i) => b.writeUInt16BE(parseInt(g, 16) & 0xffff, i * 2));
+    return Buffer.concat([Buffer.from([0x05, 0x00, 0x00, 0x04]), b, p]);
+  }
+  return Buffer.concat([Buffer.from([0x05, 0x00, 0x00, 0x01, ...address.split('.').map(Number)]), p]);
 }
 
 // Constant-time comparison of a received field with the expected string (hash both to equal lengths first).

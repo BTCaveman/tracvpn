@@ -23,9 +23,10 @@ const hex = b => Buffer.from(b).toString('hex');
 const sha = b => createHash('sha256').update(b).digest('hex');
 const prices = { day: '1.5', month: '20' };
 
-import { OnlyPort, echoServer, socksConnect, sendAndCollect } from './net-helpers.mjs';
+import { OnlyPort, echoServer, socksConnect, sendAndCollect, serviceTestServer } from './net-helpers.mjs';
 
 async function setup(t, { exitOptions = { shareLocalAddress: true }, policy, epoch = 1000n } = {}) {
+  const service = await serviceTestServer(t);
   const testnet = await createTestnet(3, { host: '127.0.0.1' });
   t.after(() => testnet.destroy());
   for (const node of testnet.nodes) assert.equal(node.address().host, '127.0.0.1');
@@ -47,7 +48,7 @@ async function setup(t, { exitOptions = { shareLocalAddress: true }, policy, epo
   const ctx = { testnet, msb, echo, client, operator, exitKp, exitRail, ledgerFile };
   ctx.startExit = async ({ prices: p = prices, options = exitOptions, pol = policy } = {}) => {
     const dht = testnet.createNode();
-    const exit = new Exit({ dht, keyPair: exitKp, rail: exitRail, operator: operator.address, prices: p, policy: pol ?? new OnlyPort(echo.port), ledgerFile, options });
+    const exit = new Exit({ dht, keyPair: exitKp, rail: exitRail, operator: operator.address, prices: p, policy: service.policy(pol ?? new OnlyPort(echo.port)), ledgerFile, options });
     await exit.start();
     ctx.exit = exit;
     ctx.stopExit = async () => { await exit.close(); await dht.destroy(); };
@@ -59,7 +60,7 @@ async function setup(t, { exitOptions = { shareLocalAddress: true }, policy, epo
   ctx.newDevice = () => {
     const kp = DHT.keyPair();
     const dht = testnet.createNode();
-    const c = new Client({ dht, keyPair: kp, exitKey: exitKp.publicKey });
+    const c = new Client({ dht, keyPair: kp, exitKey: exitKp.publicKey, options: { serviceCheck: service.options } });
     t.after(async () => { await c.close(); await dht.destroy(); });
     return c;
   };
@@ -288,4 +289,28 @@ test('the client proxy only listens on loopback', async () => {
   const c = new Client({ dht: {}, keyPair: DHT.keyPair(), exitKey: randomBytes(32) });
   await assert.rejects(c.listenSocks({ host: '0.0.0.0', port: 0 }), /only listens on this machine/);
   assert.equal(hex(c.keyPair.publicKey).length, 64);
+});
+
+test('the 5 s request deadline does not cut a request that takes longer to answer (slow destination)', async t => {
+  const echo = await echoServer();
+  t.after(() => echo.close());
+  // A destination check that takes longer than the exit's request deadline (like a slow DNS answer).
+  class SlowPort extends OnlyPort { async check(h, p) { await new Promise(r => setTimeout(r, 600)); return super.check(h, p); } }
+  const testnet = await createTestnet(3, { host: '127.0.0.1' });
+  t.after(() => testnet.destroy());
+  const exitDht = testnet.createNode();
+  const exit = new Exit({ dht: exitDht, keyPair: DHT.keyPair(), operator: 'trac1qqqsyqcyq5rqwzqfpg9scrgwpugpzysnzs23v9ccrydpk8qarc0sj0kmx6', free: { access: 'open' }, policy: new SlowPort(echo.port), options: { shareLocalAddress: true, handshakeTimeoutMs: 200 } });
+  await exit.start();
+  t.after(async () => { await exit.close(); await exitDht.destroy(); });
+  for (const session of [false, true]) {
+    const client = new Client({ dht: testnet.createNode(), keyPair: DHT.keyPair(), exitKey: exit.publicKey, options: { session } });
+    t.after(() => client.close());
+    assert.equal((await client.joinFree()).ok, true);
+    const { socket, reader } = await client.open('127.0.0.1', echo.port);
+    reader.release();
+    const got = new Promise(r => socket.once('data', d => r(d.toString())));
+    socket.write('still here');
+    assert.equal(await got, 'still here', session ? 'session' : 'per-connection');
+    socket.destroy();
+  }
 });

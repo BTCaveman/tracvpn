@@ -62,12 +62,12 @@ test('SOCKS5 handshake: domain, IPv4, IPv6, and the proper refusals', async () =
   const run = async bytes => { const s = fake(); const r = new ByteReader(s); s.feed(Buffer.from(bytes)); try { return { ok: await socksHandshake(s, r), out: s.written() }; } catch (e) { return { err: e.message, out: s.written() }; } };
   const domain = [...Buffer.from('example.com')];
   let res = await run([5, 1, 0, 5, 1, 0, 3, domain.length, ...domain, 0x01, 0xbb]);
-  assert.deepEqual(res.ok, { host: 'example.com', port: 443 });
+  assert.deepEqual(res.ok, { host: 'example.com', port: 443, cmd: 'connect' });
   assert.deepEqual([...res.out], [5, 0]);
   res = await run([5, 2, 2, 0, 5, 1, 0, 1, 1, 1, 1, 1, 0, 80]);
-  assert.deepEqual(res.ok, { host: '1.1.1.1', port: 80 });
+  assert.deepEqual(res.ok, { host: '1.1.1.1', port: 80, cmd: 'connect' });
   res = await run([5, 1, 0, 5, 1, 0, 4, 0x26, 0x06, 0x47, 0, 0x47, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x11, 0x11, 0, 53]);
-  assert.deepEqual(res.ok, { host: '2606:4700:4700:0:0:0:0:1111', port: 53 });
+  assert.deepEqual(res.ok, { host: '2606:4700:4700:0:0:0:0:1111', port: 53, cmd: 'connect' });
   res = await run([5, 1, 2]);                                         // only user/pass offered
   assert.match(res.err, /No acceptable auth/); assert.deepEqual([...res.out], [5, 0xff]);
   // With credentials required (connect --auth): the right ones pass, wrong or missing ones are refused.
@@ -75,14 +75,16 @@ test('SOCKS5 handshake: domain, IPv4, IPv6, and the proper refusals', async () =
   const runAuth = async bytes => { const s = fake(); const r = new ByteReader(s); s.feed(Buffer.from(bytes)); try { return { ok: await socksHandshake(s, r, { auth }), out: s.written() }; } catch (e) { return { err: e.message, out: s.written() }; } };
   const cred = (u, p) => [1, u.length, ...Buffer.from(u), p.length, ...Buffer.from(p)];
   res = await runAuth([5, 1, 2, ...cred('tracvpn', 'pw-123'), 5, 1, 0, 1, 1, 1, 1, 1, 0, 80]);
-  assert.deepEqual(res.ok, { host: '1.1.1.1', port: 80 });
+  assert.deepEqual(res.ok, { host: '1.1.1.1', port: 80, cmd: 'connect' });
   assert.deepEqual([...res.out], [5, 2, 1, 0]);
   res = await runAuth([5, 1, 2, ...cred('tracvpn', 'wrong')]);
   assert.match(res.err, /Wrong proxy username/); assert.deepEqual([...res.out], [5, 2, 1, 1]);
   res = await runAuth([5, 1, 0]);
   assert.match(res.err, /No acceptable auth/);
   res = await run([5, 1, 0, 5, 2, 0, 1, 1, 1, 1, 1, 0, 80]);          // BIND
-  assert.match(res.err, /Only CONNECT/); assert.equal(res.out[3], REP.cmdUnsupported);
+  assert.match(res.err, /not supported/); assert.equal(res.out[3], REP.cmdUnsupported);
+  res = await run([5, 1, 0, 5, 3, 0, 1, 0, 0, 0, 0, 0, 0]);          // UDP ASSOCIATE without the udp option
+  assert.match(res.err, /not supported/); assert.equal(res.out[3], REP.cmdUnsupported);
   res = await run([5, 1, 0, 5, 1, 0, 9]);                             // unknown ATYP
   assert.match(res.err, /address type/); assert.equal(res.out[3], REP.atypUnsupported);
   res = await run([4, 1, 0, 80]);
@@ -100,12 +102,12 @@ test('key files are owner-only, stable across loads, and refused when others can
   const a = loadOrCreateKeyPair(file);
   assert.equal(a.publicKey.length, 32);
   assert.equal(a.secretKey.length, 64);
-  assert.equal(statSync(file).mode & 0o777, 0o600);
-  assert.equal(statSync(join(dir, 'nested')).mode & 0o777, 0o700);
+  if (process.platform !== 'win32') assert.equal(statSync(file).mode & 0o777, 0o600);
+  if (process.platform !== 'win32') assert.equal(statSync(join(dir, 'nested')).mode & 0o777, 0o700);
   const b = loadOrCreateKeyPair(file);
   assert.ok(a.publicKey.equals(b.publicKey) && a.secretKey.equals(b.secretKey));
   chmodSync(file, 0o644);
-  assert.throws(() => readKeyPair(file), /readable by other users/);
+  if (process.platform !== 'win32') assert.throws(() => readKeyPair(file), /readable by other users/); // Windows: ACLs
   chmodSync(file, 0o600);
   const data = JSON.parse(readFileSync(file, 'utf8'));
   writeFileSync(file, JSON.stringify({ ...data, publicKey: '00'.repeat(32) }), { mode: 0o600 });
