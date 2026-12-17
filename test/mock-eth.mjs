@@ -140,7 +140,7 @@ export function mockEth({ network, startBlock = 26_000_000n, startTime = Math.fl
     const fee = big(gas) * (state.baseFee + big(tip) < big(maxFee) ? state.baseFee + big(tip) : big(maxFee));
     if (bal(state.eth, from) < big(gas) * big(maxFee)) return { error: { code: -32000, message: 'insufficient funds for gas * price + value' } };
     if (big(maxFee) < state.baseFee) return { error: { code: -32000, message: 'max fee per gas less than block base fee' } };
-    state.txs.set(hash, { hash, from, to: toHex(to), nonce: quantity(big(nonce)), raw });
+    state.txs.set(hash, { hash, from, to: toHex(to), nonce: quantity(big(nonce)), gas: big(gas), raw });
     if (state.dropNextSend) { state.dropNextSend = false; state.txs.delete(hash); return { result: hash }; } // "accepted", then lost
     state.nonces.set(from, expected + 1n);
     state.eth.set(from, bal(state.eth, from) - fee);
@@ -183,7 +183,7 @@ export function mockEth({ network, startBlock = 26_000_000n, startTime = Math.fl
       }
       case 'eth_estimateGas': {
         const res = execute(normalizeAddress(params[0].from), normalizeAddress(params[0].to), fromHex(params[0].data), { write: false });
-        return res.ok ? { result: quantity(200_000n) } : { error: { code: 3, message: res.error, ...(res.data && { data: res.data }) } };
+        return res.ok ? { result: quantity(state.estimate ?? 200_000n) } : { error: { code: 3, message: res.error, ...(res.data && { data: res.data }) } };
       }
       case 'eth_sendRawTransaction': return mineTx(params[0]);
       case 'eth_getTransactionReceipt': return { result: state.receipts.get(params[0]) ?? null };
