@@ -153,7 +153,7 @@ test('app: config keys, a free exit starts on mainnet with no RPC, and a client 
   const doctor = await app.doctor();
   // Only the chain is missing (and this test wallet has no password): free use is ready, paid plans are not.
   const failed = doctor.checks.filter(c => !c.ok).map(c => c.check);
-  assert.deepEqual(failed.filter(c => !/password/.test(c)), ['Trac RPC with native HTLC (MSB 0.3) (paid plans only)']);
+  assert.deepEqual(failed.filter(c => !/password/.test(c)), ['Trac RPC with native HTLC (MSB 0.3) (paid plans only)', 'Spending limit (paid plans only)']);
   assert.equal(doctor.paidReady, false);
 
   // A second "device" (its own data folder) on the same network connects for free.

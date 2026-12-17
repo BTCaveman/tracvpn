@@ -11,6 +11,10 @@
 // the client (and the devices it shares the plan with) knows; a device proves membership by sending the salt and the
 // key list to the exit. Each plan also gets a fresh device key by default, so plans cannot be linked through keys.
 //
+// On Ethereum (TAP in the TapEthHTLC contract, see rails/eth.mjs) the same record is used, but the contract stores only
+// its hash (counterpartyHash = SHA-256(md)), so the client also hands the exit `md` itself, and the exit checks it
+// against the hash. The token, the claimant, the amount, the hash lock and the refund block are on chain as above.
+//
 // Activation: the client connects with a listed device key and hands over { lockId, secret, devices, salt }. The exit
 // checks the escrow with verifyLock, claims it with the secret, and admits the plan's devices until the tranche's
 // cutoff. Later tranches are activated the same way as they begin. Any exit of the same operator can admit a device
@@ -21,6 +25,7 @@ import { PLANS, planById, trancheWindow, trancheShare, claimEpochsFor, MAX_DEVIC
 import { feeUnits, feeRecipientFor, FEE_RECIPIENTS, FEE_BPS, LEGACY_FEE_BPS, prefixOf } from './fee.mjs';
 import { parseUnits } from './units.mjs';
 import { verifyQuote } from './quote.mjs';
+import { isEvmAddress } from './networks.mjs';
 
 export const METADATA_VERSION = 2;
 const HEX32 = /^[0-9a-f]{64}$/;
@@ -92,11 +97,18 @@ export function decodeMetadata(hex) {
  * throws a plain-language reason. The official client only buys from exits that charge the published platform fee to
  * the published recipient, with the standard plan lengths.
  */
-export function acceptQuote(q, { plan, client, recipients = FEE_RECIPIENTS }) {
+export function acceptQuote(q, { plan, client, recipients = FEE_RECIPIENTS, network = null }) {
   const pl = planById(plan);
   if (!q || typeof q !== 'object') throw new Error(`This exit does not sell the ${plan} plan.`);
   if (q.plan !== plan || !UNITS.test(String(q.price)) || !EPOCH.test(String(q.exp)) || !SIG.test(String(q.sig ?? ''))) throw new Error('The exit sent a malformed quote.');
   if (q.n !== pl.tranches || q.p * q.n !== pl.epochs) throw new Error(`The exit's ${plan} plan is not the standard length.`);
+  if (network?.kind === 'evm') {
+    // Ethereum: no platform fee, a payout address on Ethereum, and the quote names this very network.
+    if (q.bps !== 0 || (q.fr ?? null) !== null) throw new Error('The exit charges a platform fee on Ethereum. TracVPN does not buy from it.');
+    if (!isEvmAddress(q.ca)) throw new Error('The exit\'s payout address is not an Ethereum address.');
+    if (q.net !== network.net) throw new Error(`The exit quoted for another network (${String(q.net).slice(0, 16)}).`);
+    return { ...q, ca: q.ca.toLowerCase(), priceUnits: BigInt(q.price) };
+  }
   const fr = feeRecipientFor(client, recipients);
   // Accepted: no fee (0.4+ exits), or the published fee to the published recipient (this release's, or 0.3's 5%).
   const noFee = q.bps === 0 && (q.fr ?? null) === null;
@@ -111,8 +123,9 @@ export function acceptQuote(q, { plan, client, recipients = FEE_RECIPIENTS }) {
  * Client side: the locks for a plan bought against an accepted quote, plus the secrets and device salt to keep.
  * Returns { salt, devices, dc, start, tranches: [{ k, secret, lock }] }.
  */
-export function buildPlanLocks({ quote: q, client, devices, currentEpoch, salt = randomBytes(32).toString('hex'), secrets }) {
-  if (prefixOf(q.ca) === null || prefixOf(q.ca) !== prefixOf(client)) throw new Error('Operator and client must be addresses on the same Trac network.');
+export function buildPlanLocks({ quote: q, client, devices, currentEpoch, salt = randomBytes(32).toString('hex'), secrets, network = null }) {
+  const evm = network?.kind === 'evm';
+  if (evm ? !isEvmAddress(q.ca) || !isEvmAddress(client) : prefixOf(q.ca) === null || prefixOf(q.ca) !== prefixOf(client)) throw new Error('Operator and client must be addresses on the same network.');
   const start = BigInt(currentEpoch);
   if (start > BigInt(q.exp)) throw new Error('The exit\'s quote has expired. Run the command again for a fresh quote.');
   const devs = normalizeDevices(devices);
@@ -122,7 +135,7 @@ export function buildPlanLocks({ quote: q, client, devices, currentEpoch, salt =
   for (let k = 0; k < q.n; k++) {
     const secret = secrets?.[k] ?? randomBytes(32).toString('hex');
     const amount = trancheShare(priceUnits, q.n, k);
-    const fee = q.fr ? feeUnits(amount, BigInt(q.bps)) : 0n;
+    const fee = q.fr && !evm ? feeUnits(amount, BigInt(q.bps)) : 0n;
     const { refundEpoch } = trancheWindow(start, q.p, k);
     tranches.push({
       k, secret,
@@ -141,10 +154,12 @@ export function buildPlanLocks({ quote: q, client, devices, currentEpoch, salt =
  *   mode 'activate' — a PENDING lock about to be claimed (needs claim time left)
  *   mode 'admit'    — a lock we (or another exit of ours) already CLAIMED
  * quoteKeys: public keys whose quote signatures this exit honours (its own key, plus any other exits of the operator).
- * Checks against the quote signed into the lock, never against current prices.
+ * Checks against the quote signed into the lock, never against current prices. On Ethereum also give `network` (the
+ * EVM record): the lock must pay in its pinned TAP token, and `escrow.metadata` is the md the client sent, present only
+ * when it matched the lock's counterpartyHash (rails/eth.mjs get()).
  * Returns { ok, problems, plan, k, n, p, start, dc, window }.
  */
-export function verifyLock(escrow, { mode, quoteKeys, currentEpoch }) {
+export function verifyLock(escrow, { mode, quoteKeys, currentEpoch, network = null }) {
   const problems = [];
   const fail = msg => { problems.push(msg); return { ok: false, problems }; };
   if (!escrow || typeof escrow !== 'object') return fail('No such escrow.');
@@ -153,20 +168,25 @@ export function verifyLock(escrow, { mode, quoteKeys, currentEpoch }) {
 
   const wantStatus = mode === 'activate' ? 'PENDING' : 'CLAIMED';
   if (escrow.status !== wantStatus) return fail(`The escrow is ${escrow.status ?? 'unknown'}, not ${wantStatus}.`);
-  const ca = escrow.claimRecipientAddress;
-  const net = prefixOf(ca);
-  if (!net || prefixOf(escrow.lockerAddress) !== net) return fail('The escrow is on another network.');
+  const evm = network?.kind === 'evm';
+  const ca = evm ? String(escrow.claimRecipientAddress ?? '').toLowerCase() : escrow.claimRecipientAddress;
+  const net = evm ? network.net : prefixOf(ca);
+  if (evm) {
+    if (!isEvmAddress(ca)) return fail('The escrow pays a malformed address.');
+    if (String(escrow.token ?? '').toLowerCase() !== network.token.address) return fail(`The escrow does not pay in ${network.token.symbol}.`);
+  } else if (!net || prefixOf(escrow.lockerAddress) !== net) return fail('The escrow is on another network.');
 
   const meta = decodeMetadata(escrow.metadata);
   if (!meta) return fail('The escrow is not a TracVPN plan lock.');
-  const fr = escrow.additionalFeeRecipientAddress || null;
+  const fr = evm ? null : escrow.additionalFeeRecipientAddress || null;
   const terms = { net, ca, plan: meta.plan, price: meta.price.toString(), bps: meta.bps, fr, n: meta.n, p: meta.p, exp: meta.exp.toString() };
   if (!verifyQuote(terms, meta.sig, quoteKeys)) return fail('The escrow was not bought with a quote from this operator\'s exits.');
 
   const share = trancheShare(meta.price, meta.n, meta.k);
   const am = parseUnits(escrow.amount);
   if (am === null || am < share) problems.push('The escrow pays less than the quoted price.');
-  if (meta.bps > 0) {
+  if (meta.bps > 0 && evm) problems.push('A plan on Ethereum carries no platform fee.');
+  else if (meta.bps > 0) {
     const fa = parseUnits(escrow.additionalFeeAmount) ?? 0n;
     if (!fr) problems.push('The escrow does not pay the platform fee.');
     else if (fa < feeUnits(share, BigInt(meta.bps))) problems.push('The escrow platform fee is short.');

@@ -1,8 +1,9 @@
-// The IP address websites see through the local SOCKS proxy (tracvpn check, and the dashboard's check).
+// What address the internet sees: through the local SOCKS proxy (the exit's address), or directly (in Everything
+// mode the direct path goes through the tunnel too, so both should show the exit). Asks api.ipify.org over HTTPS.
 import net from 'node:net';
 import tls from 'node:tls';
 
-// The address websites see: an HTTPS request to api.ipify.org through the local SOCKS proxy.
+/** The address api.ipify.org sees through the SOCKS5 proxy on 127.0.0.1:port. */
 export function exitIp(port, auth) {
   return new Promise((resolveIp, reject) => {
     const s = net.connect(port, '127.0.0.1');
@@ -52,4 +53,13 @@ export function exitIp(port, auth) {
     };
     s.on('data', onData);
   });
+}
+
+/** The address api.ipify.org sees without the proxy (IPv4, or IPv6 with v6 = true). Resolves null when unreachable. */
+export async function directIp({ v6 = false, timeoutMs = 10_000, fetchImpl = globalThis.fetch } = {}) {
+  try {
+    const r = await fetchImpl(v6 ? 'https://api6.ipify.org' : 'https://api.ipify.org', { signal: AbortSignal.timeout(timeoutMs), headers: { 'user-agent': 'tracvpn-check' } });
+    const ip = (await r.text()).trim();
+    return net.isIP(ip) ? ip : null;
+  } catch { return null; }
 }

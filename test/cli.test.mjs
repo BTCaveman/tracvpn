@@ -12,8 +12,11 @@ import { fileURLToPath } from 'node:url';
 import createTestnet from 'hyperdht/testnet.js';
 import { mockMsb } from './mock-msb.mjs';
 import { units } from '../src/units.mjs';
+import { serveControl } from '../src/control.mjs';
+import { serviceTestServer } from './net-helpers.mjs';
 
 const BIN = join(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'tracvpn.mjs');
+const SERVICE_FIXTURE = new URL('./fixtures/cli-servicecheck.mjs', import.meta.url).href;
 
 function serveMock(msb) {
   const server = http.createServer(async (req, res) => {
@@ -33,9 +36,16 @@ const childEnv = homeDir => {
   return env;
 };
 
-function run(homeDir, args, { timeoutMs = 120_000 } = {}) {
+function spawnCli(homeDir, args, servicePort) {
+  const env = childEnv(homeDir);
+  if (servicePort) env.TRACVPN_TEST_TLS_PORT = String(servicePort);
+  const preload = servicePort ? ['--import', SERVICE_FIXTURE] : [];
+  return spawn(process.execPath, [...preload, BIN, ...args], { env });
+}
+
+function run(homeDir, args, { timeoutMs = 120_000, servicePort } = {}) {
   return new Promise(resolve => {
-    const child = spawn(process.execPath, [BIN, ...args], { env: childEnv(homeDir) });
+    const child = spawnCli(homeDir, args, servicePort);
     let stdout = '', stderr = '';
     child.stdout.on('data', d => { stdout += d; });
     child.stderr.on('data', d => { stderr += d; });
@@ -45,8 +55,8 @@ function run(homeDir, args, { timeoutMs = 120_000 } = {}) {
 }
 
 // Start a long-running command; resolves once a stdout line matches `ready`.
-function start(homeDir, args, ready) {
-  const child = spawn(process.execPath, [BIN, ...args], { env: childEnv(homeDir) });
+function start(homeDir, args, ready, { servicePort } = {}) {
+  const child = spawnCli(homeDir, args, servicePort);
   let stdout = '', stderr = '';
   const exited = new Promise(resolve => child.on('close', code => resolve({ code, stdout, stderr })));
   const up = new Promise((resolve, reject) => {
@@ -80,6 +90,29 @@ const freePort = () => new Promise(r => { const s = net.createServer(); s.listen
 
 const FEE_TO = 'testtrac16qdfd6327q8w2p38qk48nv5ksumpx47e2mqa72u8hm4lvsjau0gsthyfnt';
 
+test('IPv6 address check displays the exit note', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'tracvpn-cli-'));
+  const address = '2001:db8::2';
+  const result = {
+    mode: 'everything', exitAddress: '192.0.2.1', directAddress: '192.0.2.1',
+    ipv6Direct: address, protected: true, findings: [],
+    notes: [`IPv6 goes out as ${address}. IPv6 is set to go through the exit, so this should be the exit's IPv6 address.`],
+  };
+  const control = await serveControl({ leakCheck: () => result }, { data: home });
+  t.after(async () => {
+    await control.close();
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  const plain = await run(home, ['leak-check']);
+  assert.equal(plain.code, 0, plain.stderr);
+  assert.match(plain.stdout, /Protected\./);
+  assert.ok(plain.stdout.includes(result.notes[0]), plain.stdout);
+  const json = await run(home, ['leak-check', '--json']);
+  assert.equal(json.code, 0, json.stderr);
+  assert.deepEqual(JSON.parse(json.stdout), result);
+});
+
 async function world(t) {
   const testnet = await createTestnet(3, { host: '127.0.0.1' });
   t.after(() => testnet.destroy());
@@ -92,6 +125,7 @@ async function world(t) {
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const machine = async name => {
     const h = join(root, name);
+    assert.equal((await run(h, ['config', 'network', 'testnet'])).code, 0); // these tests run on Trac testnet (the default is Ethereum)
     const init = await run(h, ['init']);
     assert.equal(init.code, 0, init.stderr);
     for (const [k, v] of [['rpcUrl', rpcUrl], ['dhtBootstrap', boot]]) assert.equal((await run(h, ['config', k, v])).code, 0);
@@ -102,6 +136,7 @@ async function world(t) {
 }
 
 test('tracvpn CLI end to end: setup, exit, quote, guards, pay, plans, connect, refusals', { timeout: 300_000 }, async t => {
+  const { options: { port: servicePort } } = await serviceTestServer(t);
   const { msb, machine } = await world(t);
   const op = await machine('operator');
   const cl = await machine('client');
@@ -110,7 +145,7 @@ test('tracvpn CLI end to end: setup, exit, quote, guards, pay, plans, connect, r
   assert.match(cl.init.stdout, /Created a new wallet/);
   assert.match(cl.init.stdout, /Next steps:[\s\S]*Back up[\s\S]*rpcUrl[\s\S]*TNK to testtrac1[\s\S]*tracvpn doctor/);
   for (const f of ['', 'wallet/keypair.json', 'device-key.json', 'config.json']) {
-    assert.equal(statSync(join(cl.home, f)).mode & 0o777, f ? 0o600 : 0o700, f);
+    if (process.platform !== 'win32') assert.equal(statSync(join(cl.home, f)).mode & 0o777, f ? 0o600 : 0o700, f);
   }
   assert.match((await run(cl.home, ['init'])).stdout, /already exists \(unchanged\)/);
   msb.state.balances.set(cl.address, units('50'));
@@ -122,6 +157,8 @@ test('tracvpn CLI end to end: setup, exit, quote, guards, pay, plans, connect, r
   r = await run(cl.home, ['config', 'network', 'mainnet']);
   assert.match(r.stderr, /real TNK[\s\S]*--confirm-mainnet/);
   assert.equal(JSON.parse((await run(cl.home, ['config', '--json'])).stdout).network, 'testnet');
+  assert.match((await run(cl.home, ['config'])).stdout, /plans\.testBeforePaying\s+true/);
+  assert.match((await run(cl.home, ['config', 'plans.testBeforePaying', 'maybe'])).stderr, /must be true or false/);
   r = await run(cl.home, ['config', 'bogus', '1']);
   assert.match(r.stderr, /Unknown setting/);
 
@@ -135,13 +172,13 @@ test('tracvpn CLI end to end: setup, exit, quote, guards, pay, plans, connect, r
   assert.match(r.stderr, /Set a price .* or offer free access/);
   r = await run(op.home, ['config', 'exit.prices.day', '0.1']);
   assert.match(r.stderr, /at least 0\.6 TNK/);
-  for (const [k, v] of [['exit.prices.day', '1.5'], ['exit.prices.month', '20'], ['exit.lanClients', 'true']]) {
+  for (const [k, v] of [['exit.prices.day', '1.5'], ['exit.prices.month', '20'], ['exit.lanClients', 'true'], ['exit.maxPaidDevices', '50'], ['exit.capacityMbps', '12.5']]) {
     r = await run(op.home, ['config', k, v]);
     assert.equal(r.code, 0, r.stderr);
     assert.equal(r.stdout.trim().split('\n').length, 1, 'one-line confirmation');
   }
 
-  const exit = start(op.home, ['exit'], /Clients:\s+tracvpn buy [0-9a-f]{64} --plan/);
+  const exit = start(op.home, ['exit'], /Clients:\s+tracvpn buy [0-9a-f]{64} --plan/, { servicePort });
   t.after(() => exit.stop());
   const exitKey = /Exit key:\s+([0-9a-f]{64})/.exec(await exit.up)[1];
 
@@ -150,8 +187,11 @@ test('tracvpn CLI end to end: setup, exit, quote, guards, pay, plans, connect, r
   const info = JSON.parse(r.stdout);
   assert.equal(info.operator, op.address);
   assert.deepEqual(info.prices, { day: '1.5', month: '20' });
+  assert.equal(info.load, 'low');
+  assert.deepEqual(info.full, { paid: false, free: false });
   assert.equal(info.fee.recipient, null); assert.equal(info.fee.bps, 0);
   r = await run(cl.home, ['info', exitKey]);
+  assert.match(r.stdout, /Load\s+low/);
   assert.match(r.stdout, /Monthly\s+30 d\s+price 20 TNK\s+all-in ≈ 20\.12 TNK \(4 locks\)/);
 
   // Usage errors: all at once, exit code 2 (M15, L15); --max-price was replaced (M6).
@@ -166,7 +206,7 @@ test('tracvpn CLI end to end: setup, exit, quote, guards, pay, plans, connect, r
   r = await run(cl.home, ['buy', exitKey, '--plan', 'day']);
   assert.equal(r.code, 0, r.stderr);
   assert.match(r.stdout, /Total now\s+1\.53 TNK/);
-  assert.match(r.stdout, /starts when you pay[\s\S]*not refundable[\s\S]*never returned/);
+  assert.match(r.stdout, /starts when you fund[\s\S]*checks that the exit carries HTTPS traffic[\s\S]*not refundable[\s\S]*never returned/);
   assert.match(r.stdout, /Nothing paid\. To pay: tracvpn buy [0-9a-f]{64} --plan day --max-total 1\.53 --yes/);
   assert.equal(msb.bal(cl.address), units('50'));
   r = await run(cl.home, ['buy', exitKey, '--plan', 'day', '--max-total', '1.5', '--yes']);
@@ -180,10 +220,10 @@ test('tracvpn CLI end to end: setup, exit, quote, guards, pay, plans, connect, r
   assert.equal(msb.bal(cl.address), units('50'));
 
   // Pay a day pass: progress on stderr (M5), active at once.
-  r = await run(cl.home, ['buy', exitKey, '--plan', 'day', '--max-total', '2', '--yes']);
+  r = await run(cl.home, ['buy', exitKey, '--plan', 'day', '--max-total', '2', '--yes'], { servicePort });
   assert.equal(r.code, 0, r.stderr);
-  assert.match(r.stderr, /Signing the payment[\s\S]*Sent to the network[\s\S]*Confirmed on chain[\s\S]*activate/);
-  assert.match(r.stdout, /Paid\. Plan ID: [0-9a-f]{64}[\s\S]*Active until ≈/);
+  assert.match(r.stderr, /Signing the payment[\s\S]*Sent to the network[\s\S]*Confirmed on chain[\s\S]*Checking service/);
+  assert.match(r.stdout, /Activated\. Plan ID: [0-9a-f]{64}[\s\S]*Active until ≈/);
   const dayPlan = /Plan ID: ([0-9a-f]{64})/.exec(r.stdout)[1];
   assert.equal(msb.bal(cl.address), units('50') - units('1.53'));
   assert.equal(msb.bal(op.address), units('1.5'));
@@ -191,13 +231,13 @@ test('tracvpn CLI end to end: setup, exit, quote, guards, pay, plans, connect, r
 
   // The plan store is owner-only and never holds a secret in plain text.
   const planFile = join(cl.home, 'plans.json');
-  assert.equal(statSync(planFile).mode & 0o777, 0o600);
+  if (process.platform !== 'win32') assert.equal(statSync(planFile).mode & 0o777, 0o600);
   const secret = msb.state.escrows.get(dayPlan).preimage;
   assert.ok(secret && !readFileSync(planFile, 'utf8').includes(secret));
 
   // A month: four locks, only part 1 released now (H4).
-  r = await run(cl.home, ['buy', exitKey, '--plan', 'month', '--max-total', '20.12', '--yes', '--json']);
-  assert.equal(r.code, 0, r.stderr);
+  r = await run(cl.home, ['buy', exitKey, '--plan', 'month', '--max-total', '20.12', '--yes', '--json'], { servicePort });
+  assert.equal(r.code, 0, r.stderr + r.stdout);
   const month = JSON.parse(r.stdout);
   assert.equal(month.activated, true);
   assert.equal(month.complete, true);
@@ -229,7 +269,8 @@ test('tracvpn CLI end to end: setup, exit, quote, guards, pay, plans, connect, r
   assert.equal(await socksRep(port, '192.168.1.1', 80), 0x02); // its LAN: refused
   assert.equal(await socksRep(port, '8.8.8.8', 25), 0x02);     // mail: refused
   const stopped = await conn.stop();
-  assert.equal(stopped.code, 0, stopped.stderr);
+  // Windows has no SIGINT for child processes: kill() ends it at once (exit code null), so no clean shutdown to check.
+  if (process.platform !== 'win32') assert.equal(stopped.code, 0, stopped.stderr);
 
   r = await run(cl.home, ['status', '--json']);
   const st = JSON.parse(r.stdout);
@@ -242,7 +283,7 @@ test('tracvpn CLI end to end: setup, exit, quote, guards, pay, plans, connect, r
   assert.equal(r.code, 1);
 
   const exitStopped = await exit.stop();
-  assert.equal(exitStopped.code, 0, exitStopped.stderr);
+  if (process.platform !== 'win32') assert.equal(exitStopped.code, 0, exitStopped.stderr); // see above: no SIGINT on Windows
 });
 
 test('CLI basics: version, per-command help, suggestions, JSON errors, refunds without a local record', { timeout: 120_000 }, async t => {
@@ -284,7 +325,7 @@ test('service and MCP: start, status, tools, consent check, stop', { timeout: 12
   const st = JSON.parse(r.stdout);
   assert.equal(st.running, true);
   assert.equal(st.proxy.listening, false);
-  assert.equal(statSync(join(cl.home, 'control.json')).mode & 0o777, 0o600);
+  if (process.platform !== 'win32') assert.equal(statSync(join(cl.home, 'control.json')).mode & 0o777, 0o600);
 
   // MCP over stdio: list tools, call a read tool, and see a money tool refuse a confirmTnk that matches nothing.
   const mcp = spawn(process.execPath, [BIN, 'mcp'], { env: childEnv(cl.home) });

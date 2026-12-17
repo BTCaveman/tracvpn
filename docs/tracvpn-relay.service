@@ -1,0 +1,30 @@
+# TracVPN blind relay. See docs/RELAY.md. The relay key is printed at start (journalctl -u tracvpn-relay).
+[Unit]
+Description=TracVPN blind relay
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=tracvpn
+Group=tracvpn
+ExecStart=/usr/bin/node /opt/tracvpn/bin/tracvpn.mjs relay --data /var/lib/tracvpn-relay
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+# AF_NETLINK: the UDP library reads the machine's network interfaces through netlink.
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+RestrictNamespaces=yes
+LockPersonality=yes
+ReadWritePaths=/var/lib/tracvpn-relay
+LimitNOFILE=65536
+MemoryMax=1G
+
+[Install]
+WantedBy=multi-user.target

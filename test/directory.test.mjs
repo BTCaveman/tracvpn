@@ -18,6 +18,7 @@ test('directory: only exits that opted in are listed, with their label and free 
   const exitApp = async (listed, label) => {
     const home = mkdtempSync(join(tmpdir(), 'tracvpn-dir-'));
     t.after(() => rmSync(home, { recursive: true, force: true }));
+    setConfig('network', 'testnet', home); // Trac testnet (the default network is Ethereum)
     setConfig('dhtBootstrap', bootstrap, home);
     setConfig('exit.enabled', 'true', home);
     setConfig('exit.lanClients', 'true', home);
@@ -40,6 +41,7 @@ test('directory: only exits that opted in are listed, with their label and free 
 
   const home = mkdtempSync(join(tmpdir(), 'tracvpn-dirc-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));
+  setConfig('network', 'testnet', home);
   setConfig('dhtBootstrap', bootstrap, home);
   const client = new App({ home });
   await client.init();
@@ -51,6 +53,11 @@ test('directory: only exits that opted in are listed, with their label and free 
   assert.equal(x.label, 'Berlin home fiber');
   assert.equal(x.free.access, 'invite');
   assert.equal(x.feeBps, 0);
+  assert.equal(x.load, 'low');
+  assert.equal(x.serviceTest, true);
+  assert.ok((await client.exitInfo(x.exitKey)).features.includes('trial'));
+  assert.deepEqual(x.full, { paid: false, free: false });
+  assert.ok(Number.isInteger(x.rttMs) && x.rttMs >= 0);
   assert.ok(TOOLS.some(t => t[0] === 'vpn_directory'));
 });
 

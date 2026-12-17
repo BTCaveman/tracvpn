@@ -42,7 +42,7 @@ function fakeRpc(balances = {}) {
 test('tip settings: defaults and validation', t => {
   const home = mkdtempSync(join(tmpdir(), 'tracvpn-tipcfg-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));
-  assert.deepEqual(loadConfig(home).tips, { rpcUrl: null, maxTnk: null });
+  assert.deepEqual(loadConfig(home).tips, { rpcUrl: null, maxTnk: null, maxTap: null });
   setConfig('tips.maxTnk', '2', home);
   assert.equal(loadConfig(home).tips.maxTnk, '2');
   assert.throws(() => setConfig('tips.maxTnk', 'lots', home), /TNK amount/);
@@ -60,6 +60,7 @@ test('tip the operator of a free exit, and TracVPN; the total must be typed back
 
   const exitHome = mkdtempSync(join(tmpdir(), 'tracvpn-tipexit-'));
   t.after(() => rmSync(exitHome, { recursive: true, force: true }));
+  setConfig('network', 'testnet', exitHome); // Trac testnet (the default network is Ethereum)
   setConfig('dhtBootstrap', bootstrap, exitHome);
   setConfig('exit.enabled', 'true', exitHome);
   setConfig('exit.lanClients', 'true', exitHome);
@@ -72,6 +73,7 @@ test('tip the operator of a free exit, and TracVPN; the total must be typed back
 
   const home = mkdtempSync(join(tmpdir(), 'tracvpn-tipper-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));
+  setConfig('network', 'testnet', home);
   setConfig('dhtBootstrap', bootstrap, home);
   const balances = {};
   const rpc = fakeRpc(balances);
