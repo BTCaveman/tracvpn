@@ -79,6 +79,8 @@ export const EXIT_DEFAULTS = Object.freeze({
   maxSessionsPerDevice: 4,        // session connections per device (each carries many flows)
   sessionWindow: 256 * 1024,      // bytes per flow a client may have in flight towards the exit
   keepAliveMs: 5_000,             // session keep-alive (also keeps NAT mappings open)
+  sessionIdleMs: 30_000,          // a session that received nothing this long is closed: clients send keep-alives every
+                                  // 5 s, and a silent session would hold one of the device's session slots for good
   maxUdpPerDevice: 256,           // UDP associations per device (a desktop in Everything mode: DNS, QUIC, P2P apps)
   maxUdp: 2048,                   // ...in total
   udpPpsPerDevice: 4000,          // datagrams per second per device, both directions together
@@ -810,6 +812,7 @@ export class Exit {
     reply({ ok: true, mux: 1, window: this.opts.sessionWindow, maxFlows, udp: !trial && this.#udpAllowed(key), udpMax: this.opts.maxUdpPerDevice, ...(trial && { trial: true }) });
     const { rest } = reader.release();
     socket.setKeepAlive?.(this.opts.keepAliveMs);
+    socket.setTimeout?.(this.opts.sessionIdleMs);
     new Mux(socket, {
       role: 'exit', rest,
       options: { recvWindow: this.opts.sessionWindow, sendWindow, maxFlows },

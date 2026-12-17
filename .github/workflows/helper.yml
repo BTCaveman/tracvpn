@@ -57,18 +57,23 @@ jobs:
           rustup show active-toolchain || rustup toolchain install
           rustup target add ${{ matrix.target }}
       - name: Fetch locked dependencies
-        run: cargo fetch --locked
+        shell: bash
+        run: |
+          cargo fetch --locked
+          # On Windows, tun's build script runs `cargo metadata` in tun's own package (to find wintun-bindings). Fetch
+          # that package's dependencies from the Cargo.lock tun ships, so the steps below stay offline on Windows too.
+          if [ "$RUNNER_OS" = Windows ]; then
+            tun=$(cargo metadata --locked --offline --format-version 1 |
+              node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).packages.find(p=>p.name==="tun").manifest_path))')
+            cargo fetch --locked --manifest-path "$tun"
+          fi
       - name: Test the helper
         env:
-          # Offline except on Windows: there tun's build script runs `cargo metadata` in its own package, which
-          # needs that package's dev-dependencies and fails offline. Cargo.lock still pins the helper's own build.
-          CARGO_NET_OFFLINE: ${{ runner.os == 'Windows' && 'false' || 'true' }}
+          CARGO_NET_OFFLINE: 'true'
         run: cargo test --locked --target ${{ matrix.target }}
       - name: Build the release executable
         env:
-          # Offline except on Windows: there tun's build script runs `cargo metadata` in its own package, which
-          # needs that package's dev-dependencies and fails offline. Cargo.lock still pins the helper's own build.
-          CARGO_NET_OFFLINE: ${{ runner.os == 'Windows' && 'false' || 'true' }}
+          CARGO_NET_OFFLINE: 'true'
         run: cargo build --release --locked --target ${{ matrix.target }}
       - name: Read the archive name from the manifest
         id: asset

@@ -199,7 +199,11 @@ export class VpnDaemon {
         const client = this.session?.session.client;
         if (!client || !(await client.udpAvailable())) return false; // reopens the session when the old one closed
         if (this.fullVpn.bridge?.dnsStuck()) return false;           // pings may pass while every name lookup is lost
-        return (await client.rtt()) !== null;
+        if ((await client.rtt(w.probeTimeoutMs)) !== null) return true;
+        // The link counts as lost and the session still does not answer: replace it, so the next probe dials a new
+        // one. A session can go silent without closing, and waiting on it kept Everything mode off for good.
+        if (w.state === 'lost') client.resetSession();
+        return false;
       },
     });
     w.on('lost', () => { if (this.linkWatch === w) this.#linkLost().catch(err => this.log(`exit link lost: ${err.message}`)); });
@@ -860,7 +864,12 @@ export class VpnDaemon {
 
   async disconnect() {
     this.#cancelNetworkRetry();
-    return this.#disconnect();
+    const r = await this.#disconnect();
+    // What was said about the connection the user just ended (the exit stopped answering, the network changed) no
+    // longer applies: without this the dashboard kept showing "the exit stopped answering" after turning TracVPN off.
+    this.vpnError = null;
+    await this.#clearAlert('vpn-link-lost');
+    return r;
   }
 
   async #disconnect() {

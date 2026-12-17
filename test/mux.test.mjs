@@ -206,3 +206,45 @@ test('mux: frames split at any byte boundary are reassembled', async () => {
   assert.equal(got.slice(1).join(''), 'hello world');
   exitSide.destroy();
 });
+
+test('mux: an unanswered ping resolves null and leaves no listener behind', async () => {
+  const [a, b] = duplexPair();
+  b.resume(); // the other side reads but never answers
+  const m = new Mux(a, { role: 'client', options: { recvWindow: 16 * 1024, sendWindow: 16 * 1024 } });
+  const keep = setInterval(() => {}, 1_000); // ping timers do not hold the process open
+  const results = await Promise.all(Array.from({ length: 80 }, () => m.ping(30)));
+  clearInterval(keep);
+  assert.deepEqual([...new Set(results)], [null]);
+  assert.equal(m.listenerCount('pong'), 0, 'a link that stopped answering must not pile up listeners');
+  m.destroy();
+});
+
+test('sessions: a silent session is closed on both ends; an idle one with keep-alives stays open', async t => {
+  const { exit, clientDht } = await world(t, { ports: [], exitOptions: { sessionIdleMs: 1_000, keepAliveMs: 200 } });
+  const live = new Client({ dht: clientDht, keyPair: DHT.keyPair(), exitKey: exit.publicKey, options: { keepAliveMs: 200, sessionIdleMs: 1_000 } });
+  const silent = new Client({ dht: clientDht, keyPair: DHT.keyPair(), exitKey: exit.publicKey, options: { keepAliveMs: 200, sessionIdleMs: 1_000 } });
+  t.after(() => live.close());
+  t.after(() => silent.close());
+  for (const c of [live, silent]) {
+    assert.equal((await c.joinFree()).ok, true);
+    await c.udpAvailable(); // opens the session
+    assert.equal(typeof (await c.rtt()), 'number', 'session open');
+  }
+  assert.equal(exit.stats().sessions, 2);
+  // The silent client's connection stays open but stops sending anything (no keep-alives, no frames, no ACKs of
+  // data it would read): what a link that went dead without closing looks like to the exit.
+  const s = silent.current.stream;
+  s.setKeepAlive(0);
+  s.setTimeout(0);
+  s.write = () => true;
+  s.rawStream.write = () => true;
+  const closedAtExit = await new Promise(resolve => {
+    const end = Date.now() + 6_000;
+    const tick = () => { if (exit.stats().sessions === 1) return resolve(true); if (Date.now() > end) return resolve(false); setTimeout(tick, 100); };
+    tick();
+  });
+  assert.ok(closedAtExit, 'the exit closed the silent session and freed its slot');
+  await new Promise(r => setTimeout(r, 1_500));
+  assert.equal(live.current.closed, false, 'an idle session with keep-alives stays open');
+  assert.equal(typeof (await live.rtt()), 'number');
+});

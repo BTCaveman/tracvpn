@@ -177,3 +177,43 @@ test('daemon: the network changes (Wi-Fi to Ethernet) -> reconnects on the new a
   assert.equal(daemon.session, null);
   await startExit();
 });
+
+test('daemon: a session that goes silent without closing is replaced, and Everything mode comes back', async t => {
+  const { app, exitKey } = await world(t);
+  const helper = await fakeHelper(t);
+  const daemon = new VpnDaemon({ app, helper: new HelperClient({ path: helper.path }), linkWatch: FAST });
+  t.after(() => daemon.disconnect());
+  await daemon.configure({ key: 'vpn.everything', value: 'true' });
+  const r = await daemon.connect({ exit: exitKey, port: await freePort() });
+  assert.equal(r.everything.active, true, JSON.stringify(r.everything));
+  const client = daemon.session.session.client;
+  assert.ok(await until(() => client.current && !client.current.closed));
+  const stuck = client.current;
+  // The exit's answers stop reaching this session, but its connection stays open: it never closes by itself.
+  const emit = stuck.emit.bind(stuck);
+  stuck.emit = (event, ...args) => event === 'pong' ? false : emit(event, ...args);
+  assert.ok(await until(() => !helper.state.up), 'normal internet back while the session is silent');
+  assert.ok(await until(() => helper.state.up, 30_000), 'Everything mode came back on a new session');
+  assert.equal(stuck.closed, true, 'the silent session was closed');
+  assert.notEqual(client.current, stuck);
+  assert.ok(await until(async () => (await daemon.status()).vpn.active === true));
+  assert.equal((await daemon.status()).vpn.error, undefined);
+});
+
+test('daemon: turning TracVPN off clears what was said about the lost link', async t => {
+  const { app, stopExit, exitKey } = await world(t);
+  const helper = await fakeHelper(t);
+  const daemon = new VpnDaemon({ app, helper: new HelperClient({ path: helper.path }), linkWatch: FAST });
+  t.after(() => daemon.disconnect());
+  await daemon.configure({ key: 'vpn.everything', value: 'true' });
+  const r = await daemon.connect({ exit: exitKey, port: await freePort() });
+  assert.equal(r.everything.active, true, JSON.stringify(r.everything));
+  await stopExit();
+  assert.ok(await until(async () => /stopped answering/.test((await daemon.status()).vpn.error ?? '')));
+  await daemon.disconnect();
+  const vpn = (await daemon.status()).vpn;
+  assert.equal(vpn.error, undefined, 'no "the exit stopped answering" after the user turned TracVPN off');
+  assert.equal(vpn.paused, undefined);
+  const alerts = (await daemon.overview()).alerts ?? [];
+  assert.equal(alerts.some(a => /stopped answering/.test(a.text)), false, JSON.stringify(alerts));
+});

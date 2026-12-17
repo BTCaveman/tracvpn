@@ -278,14 +278,20 @@ export class Mux extends EventEmitter {
     this.shapeTimer.unref?.();
   }
 
-  /** Measure the round trip (resolves ms) and keep NAT mappings warm. */
-  ping() {
+  /** Measure the round trip (resolves ms, or null without an answer in time) and keep NAT mappings warm. */
+  ping(timeoutMs = 10_000) {
     if (this.closed) return Promise.resolve(null);
     this.pingAt = Date.now();
     const at = Buffer.allocUnsafe(8);
     at.writeDoubleBE(this.pingAt, 0);
     this.send(T.PING, 0, at);
-    return new Promise(resolve => { const t = setTimeout(() => resolve(null), 10_000); t.unref?.(); this.once('pong', ms => { clearTimeout(t); resolve(ms); }); });
+    return new Promise(resolve => {
+      // An unanswered ping removes its listener: on a link that stopped answering they would pile up otherwise.
+      const onPong = ms => { clearTimeout(t); resolve(ms); };
+      const t = setTimeout(() => { this.off('pong', onPong); resolve(null); }, timeoutMs);
+      t.unref?.();
+      this.once('pong', onPong);
+    });
   }
 
   /** Write one frame. Returns false when the stream wants us to wait for 'drain'. */

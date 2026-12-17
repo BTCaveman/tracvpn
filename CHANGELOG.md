@@ -66,6 +66,9 @@ Everything mode: all of the computer's traffic, TCP and UDP
 - If the exit stops answering (about 15 s of reconnect attempts), TracVPN brings the normal internet back and turns
   Everything mode on again when the exit answers; `vpn.linkLoss block` keeps blocking instead (kill switch). Dashboard
   rows for the local network, IPv6 and this choice. UDP re-joins an exit that restarted (was: only TCP did).
+  A session that stops answering without closing is replaced while the link counts as lost (it kept Everything mode
+  off until the user reconnected by hand), and turning TracVPN off clears the "exit stopped answering" message and
+  alert.
 - `tracvpn dashboard` opens the browser. README and SKILL.md say how to open the dashboard and turn Everything mode off
   (`tracvpn-helper down` restores the network without an administrator password).
 - macOS helper: tunnel routes never start at 0.0.0.0 (it hid the physical default route from TracVPN's own link), the
@@ -99,12 +102,17 @@ Everything mode: all of the computer's traffic, TCP and UDP
   `tracvpn leak-check`. AgentHub manifest declares `permissions.system: ["network"]` (needs AgentHub 0.2.49).
 - Release builds package the helper for Windows, macOS and Linux on x64 and ARM64. Windows ZIPs include the
   verified Wintun 0.14.1 DLL and its license. AgentHub 0.2.49 uses the detached release manifest to verify and
-  stage the matching archive. Tagged builds publish archive checksums and GitHub build provenance.
+  stage the matching archive. Tagged builds publish archive checksums and GitHub build provenance. Every checkout
+  uses LF line endings (`.gitattributes`), so Windows builds embed the same helper script as the others, and the
+  Windows builds stay offline like the others: the fetch step also fetches the `tun` crate's own locked dependencies,
+  which its build script reads with `cargo metadata` on Windows.
 
 Sessions: one connection for all flows
 - A device's TCP flows share one encrypted connection to the exit (`op: session`, PROTOCOL.md section 11) with
   per-flow flow control, instead of a new DHT lookup and handshake for every connection. Exits without sessions
   (before 0.7) are used as before.
+- Both ends close a session that received nothing for 30 s (each side sends keep-alives every 5 s), so a connection
+  that went dead frees its slot at the exit (4 sessions per device). Unanswered pings no longer leave listeners behind.
 
 UDP through the exit
 - SOCKS5 UDP ASSOCIATE; datagrams as unreliable encrypted messages (big ones on the reliable stream). The exit uses
