@@ -29,8 +29,11 @@ jobs:
             wintun-arch: arm64
             wintun-sha256: f7ba89005544be9d85231a9e0d5f23b2d15b3311667e2dad0debd344918a3f80
           - platform: darwin-arm64
-            runner: macos-15
+            # Cross-built on the Intel runner: Apple Silicon runners can queue for a long time. Its tests cannot run
+            # there; run `cargo test --locked` in helper/ on an Apple Silicon Mac before tagging.
+            runner: macos-15-intel
             target: aarch64-apple-darwin
+            cross: true
           - platform: darwin-x64
             runner: macos-15-intel
             target: x86_64-apple-darwin
@@ -80,6 +83,7 @@ jobs:
             done <<< "$manifests"
           fi
       - name: Test the helper
+        if: ${{ !matrix.cross }}
         env:
           CARGO_NET_OFFLINE: 'true'
         run: cargo test --locked --target ${{ matrix.target }}
