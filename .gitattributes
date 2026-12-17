@@ -1,0 +1,4 @@
+# The same bytes on every platform (LF). Tests hash the trac-kit copies, and the Windows helper embeds windows.ps1;
+# a CRLF checkout on Windows changed both.
+* text=auto eol=lf
+*.woff2 binary

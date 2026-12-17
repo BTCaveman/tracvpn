@@ -27,6 +27,7 @@ export const CLIENT_DEFAULTS = Object.freeze({
   udp: true,                   // offer SOCKS5 UDP ASSOCIATE when the exit carries UDP for this device
   sessionWindow: 512 * 1024,   // bytes per flow the exit may have in flight towards us
   keepAliveMs: 5_000,
+  sessionIdleMs: 30_000,       // a session that received nothing this long is closed (the exit sends keep-alives every 5 s)
   testBeforePaying: true,        // require a trial when a legacy exit has not yet admitted us
   serviceCheck: {},             // HTTPS hosts, port and trust roots can be injected in local tests
 });
@@ -67,6 +68,7 @@ export class Client {
       }
       const { rest } = reader.release();
       socket.setKeepAlive?.(this.opts.keepAliveMs);
+      socket.setTimeout?.(this.opts.sessionIdleMs); // closed when nothing arrives, not even the exit's keep-alives
       const mux = new Mux(socket, {
         role: 'client', rest,
         options: { recvWindow: this.opts.sessionWindow, sendWindow: clampWindow(res.window) ?? MUX_DEFAULTS.sendWindow, maxFlows: Number.isInteger(res.maxFlows) && res.maxFlows > 0 ? Math.min(res.maxFlows, 1024) : MUX_DEFAULTS.maxFlows },
@@ -84,10 +86,18 @@ export class Client {
     return p;
   }
 
-  /** The session's round-trip time in ms (null without a session). */
-  async rtt() {
+  /** The session's round-trip time in ms (null without a session or without an answer in time). */
+  async rtt(timeoutMs) {
     const mux = this.muxP ? await this.muxP.catch(() => null) : null;
-    return mux ? mux.ping() : null;
+    return mux ? mux.ping(timeoutMs) : null;
+  }
+
+  /** Close the current session so the next use dials a new one (it stopped answering). True when one was closed. */
+  resetSession() {
+    const mux = this.current;
+    if (!mux || mux.closed) return false;
+    mux.destroy(); // its 'close' clears muxP
+    return true;
   }
 
   /** The session, re-joining once first when the exit has forgotten this device (e.g. it restarted). */

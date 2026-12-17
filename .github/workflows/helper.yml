@@ -57,18 +57,35 @@ jobs:
           rustup show active-toolchain || rustup toolchain install
           rustup target add ${{ matrix.target }}
       - name: Fetch locked dependencies
-        run: cargo fetch --locked
+        shell: bash
+        run: |
+          cargo fetch --locked
+          # On Windows, some dependencies' build scripts (tun, tun2proxy, ipstack: to copy wintun.dll) run
+          # `cargo metadata` in their own package. Fetch those packages' dependencies from the Cargo.lock each one
+          # ships, so the steps below stay offline on Windows too.
+          if [ "$RUNNER_OS" = Windows ]; then
+            manifests=$(cargo metadata --locked --offline --format-version 1 | node -e '
+              const fs = require("fs");
+              let s = "";
+              process.stdin.on("data", d => s += d).on("end", () => {
+                for (const p of JSON.parse(s).packages) {
+                  const build = p.targets.find(t => t.kind.includes("custom-build"));
+                  if (p.source && build && /\.arg\("metadata"\)/.test(fs.readFileSync(build.src_path, "utf8"))) console.log(p.manifest_path);
+                }
+              });')
+            while IFS= read -r manifest; do
+              [ -n "$manifest" ] || continue
+              echo "Fetching the locked dependencies of $manifest"
+              cargo fetch --locked --manifest-path "$manifest"
+            done <<< "$manifests"
+          fi
       - name: Test the helper
         env:
-          # Offline except on Windows: there tun's build script runs `cargo metadata` in its own package, which
-          # needs that package's dev-dependencies and fails offline. Cargo.lock still pins the helper's own build.
-          CARGO_NET_OFFLINE: ${{ runner.os == 'Windows' && 'false' || 'true' }}
+          CARGO_NET_OFFLINE: 'true'
         run: cargo test --locked --target ${{ matrix.target }}
       - name: Build the release executable
         env:
-          # Offline except on Windows: there tun's build script runs `cargo metadata` in its own package, which
-          # needs that package's dev-dependencies and fails offline. Cargo.lock still pins the helper's own build.
-          CARGO_NET_OFFLINE: ${{ runner.os == 'Windows' && 'false' || 'true' }}
+          CARGO_NET_OFFLINE: 'true'
         run: cargo build --release --locked --target ${{ matrix.target }}
       - name: Read the archive name from the manifest
         id: asset
