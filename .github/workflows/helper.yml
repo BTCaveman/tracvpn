@@ -60,12 +60,24 @@ jobs:
         shell: bash
         run: |
           cargo fetch --locked
-          # On Windows, tun's build script runs `cargo metadata` in tun's own package (to find wintun-bindings). Fetch
-          # that package's dependencies from the Cargo.lock tun ships, so the steps below stay offline on Windows too.
+          # On Windows, some dependencies' build scripts (tun, tun2proxy, ipstack: to copy wintun.dll) run
+          # `cargo metadata` in their own package. Fetch those packages' dependencies from the Cargo.lock each one
+          # ships, so the steps below stay offline on Windows too.
           if [ "$RUNNER_OS" = Windows ]; then
-            tun=$(cargo metadata --locked --offline --format-version 1 |
-              node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).packages.find(p=>p.name==="tun").manifest_path))')
-            cargo fetch --locked --manifest-path "$tun"
+            manifests=$(cargo metadata --locked --offline --format-version 1 | node -e '
+              const fs = require("fs");
+              let s = "";
+              process.stdin.on("data", d => s += d).on("end", () => {
+                for (const p of JSON.parse(s).packages) {
+                  const build = p.targets.find(t => t.kind.includes("custom-build"));
+                  if (p.source && build && /\.arg\("metadata"\)/.test(fs.readFileSync(build.src_path, "utf8"))) console.log(p.manifest_path);
+                }
+              });')
+            while IFS= read -r manifest; do
+              [ -n "$manifest" ] || continue
+              echo "Fetching the locked dependencies of $manifest"
+              cargo fetch --locked --manifest-path "$manifest"
+            done <<< "$manifests"
           fi
       - name: Test the helper
         env:

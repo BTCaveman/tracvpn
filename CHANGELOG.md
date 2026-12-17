@@ -104,8 +104,8 @@ Everything mode: all of the computer's traffic, TCP and UDP
   verified Wintun 0.14.1 DLL and its license. AgentHub 0.2.49 uses the detached release manifest to verify and
   stage the matching archive. Tagged builds publish archive checksums and GitHub build provenance. Every checkout
   uses LF line endings (`.gitattributes`), so Windows builds embed the same helper script as the others, and the
-  Windows builds stay offline like the others: the fetch step also fetches the `tun` crate's own locked dependencies,
-  which its build script reads with `cargo metadata` on Windows.
+  Windows builds stay offline like the others: the fetch step also fetches the own locked dependencies of the crates
+  whose build scripts run `cargo metadata` on Windows (tun, tun2proxy, ipstack).
 
 Sessions: one connection for all flows
 - A device's TCP flows share one encrypted connection to the exit (`op: session`, PROTOCOL.md section 11) with
