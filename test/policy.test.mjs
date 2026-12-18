@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ExitPolicy, DEFAULT_BLOCKED_PORTS } from '../src/policy.mjs';
+import { ExitPolicy, DEFAULT_BLOCKED_PORTS, makeLookup } from '../src/policy.mjs';
 
 const BLOCKED = [
   '0.0.0.0', '0.1.2.3', '10.0.0.1', '10.255.255.255', '100.64.0.1', '100.127.255.254', '127.0.0.1', '127.8.8.8',
@@ -116,4 +116,79 @@ test('DNS lookups in flight are capped', async () => {
   assert.equal((await a).ok, true);
   assert.equal((await b).ok, true);
   assert.equal(p.lookups, 0);
+});
+
+// A DNS client whose first instance talks to a server that is gone (the network changed), like a real Resolver that
+// keeps the servers it read when it was created. Later instances reach a working server.
+function fakeDns() {
+  const made = [];
+  const createResolver = () => {
+    const n = made.length;
+    const r = {
+      n, calls: 0,
+      async resolve4(name) {
+        r.calls++;
+        if (n === 0) throw Object.assign(new Error('queryA ETIMEOUT'), { code: 'ETIMEOUT' });
+        if (name === 'nosuch.example.net') throw Object.assign(new Error('queryA ENOTFOUND'), { code: 'ENOTFOUND' });
+        return ['8.8.8.8'];
+      },
+      async resolve6() { return []; },
+    };
+    made.push(r);
+    return r;
+  };
+  return { made, createResolver };
+}
+
+test('DNS: after lookups stop being answered, the system DNS servers are read again', async () => {
+  const dns = fakeDns();
+  let clock = 0;
+  const lookup = makeLookup(4000, { createResolver: dns.createResolver, renewAfter: 3, renewEveryMs: 30_000, now: () => clock });
+  const p = new ExitPolicy({ lookup });
+  for (let i = 0; i < 3; i++) assert.equal((await p.check('a.example.net', 443)).code, 'unresolved');
+  assert.equal(dns.made.length, 1, 'three unanswered lookups used the first client');
+  assert.deepEqual(await p.check('a.example.net', 443), { ok: true, address: '8.8.8.8', family: 4 });
+  assert.equal(dns.made.length, 2, 'the fourth lookup used a new client');
+});
+
+test('DNS: a new client is made at most once per interval, and "no such name" does not count', async () => {
+  const dead = () => ({ async resolve4() { throw Object.assign(new Error('timeout'), { code: 'ETIMEOUT' }); }, async resolve6() { return []; } });
+  let made = 0, clock = 0;
+  const lookup = makeLookup(4000, { createResolver: () => { made++; return dead(); }, renewAfter: 2, renewEveryMs: 30_000, now: () => clock });
+  for (let i = 0; i < 2; i++) await assert.rejects(lookup('a.example.net', {}));
+  await assert.rejects(lookup('a.example.net', {}));
+  assert.equal(made, 2, 'renewed once after two unanswered lookups');
+  for (let i = 0; i < 6; i++) await assert.rejects(lookup('a.example.net', {}));
+  assert.equal(made, 2, 'not again within the interval, however many lookups fail');
+  clock = 30_000;
+  await assert.rejects(lookup('a.example.net', {}));
+  await assert.rejects(lookup('a.example.net', {}));
+  assert.equal(made, 3, 'again once the interval has passed');
+
+  const dns = fakeDns();
+  dns.createResolver(); // skip the dead first instance
+  const working = makeLookup(4000, { createResolver: dns.createResolver, renewAfter: 2, now: () => clock });
+  for (let i = 0; i < 5; i++) await assert.rejects(working('nosuch.example.net', {}));
+  assert.equal(dns.made.length, 2, 'a server that answers "no such name" is not replaced');
+});
+
+test('DNS: a change of this machine\'s addresses makes the next lookup read the DNS servers again', async () => {
+  const dns = fakeDns();
+  const lookup = makeLookup(4000, { createResolver: dns.createResolver, renewAfter: 99 });
+  const p = new ExitPolicy({ lookup });
+  const home = { en0: [{ address: '203.0.113.20', cidr: '203.0.113.20/24' }, { address: '8.8.4.4', cidr: '8.8.4.4/24' }] };
+  const away = { en0: [{ address: '9.9.9.9', cidr: '9.9.9.9/24' }] };
+  p.setSelf([], home);
+  assert.equal((await p.check('a.example.net', 443)).code, 'unresolved');
+  p.setSelf([], home);
+  assert.equal((await p.check('a.example.net', 443)).code, 'unresolved');
+  assert.equal(dns.made.length, 1, 'the same addresses keep the same client');
+  p.setSelf([], away);
+  assert.equal((await p.check('a.example.net', 443)).ok, true);
+  assert.equal(dns.made.length, 2, 'new addresses made a new client');
+});
+
+test('a lookup passed to ExitPolicy needs no renew()', () => {
+  const p = new ExitPolicy({ lookup: async () => [{ address: '8.8.8.8' }] });
+  assert.equal(p.setSelf([], { en0: [{ address: '9.9.9.9', cidr: '9.9.9.9/24' }] }) > 0, true);
 });
