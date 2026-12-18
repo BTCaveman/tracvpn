@@ -122,9 +122,7 @@ only if the total is at most that.
   until `tracvpn plans --recover` has checked what reached the chain. That way you never pay twice by accident.
 
 Fees and plan lengths are fixed in the code (`src/fee.mjs`, `src/plans.mjs`). Platform tips, and the legacy 5% fee
-of older exits, go to `trac16qdfd6327q8w2p38qk48nv5ksumpx47e2mqa72u8hm4lvsjau0gs5h25m7` on mainnet, and to the same
-key as `testtrac16qdfd6327q8w2p38qk48nv5ksumpx47e2mqa72u8hm4lvsjau0gsthyfnt` on testnet. On Ethereum (and Sepolia),
-platform tips in TAP go to `0xE4a4AA10d8465c087c34E5E9c3e849C5cdfe2E6d` (`src/app.mjs`).
+of older exits, go to the TracVPN addresses pinned in the code (`src/fee.mjs`, `src/app.mjs`).
 
 ## Get a Trac node
 
