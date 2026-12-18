@@ -3,7 +3,7 @@
 ## 0.7.1
 
 - Dashboard: a new FAQ tab with answers for buyers (costs, escrow and testing before paying, refunds, free exits,
-  Everything mode, privacy) and for exit operators (legal exposure, blind relays, getting paid, limits, logging and
+  Everything mode, privacy) and for exit operators (earning with a VPS, legal exposure, blind relays, getting paid, limits, logging and
   how to reduce exposure to what clients do). Text only: no change to payments or networking.
 
 ## 0.7.0

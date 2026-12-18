@@ -44,6 +44,12 @@ const BUYER = [
 const PROVIDER = [
   ['What does running an exit mean?',
     'Other people\'s traffic leaves the internet from your connection. Websites, abuse desks and authorities see your IP address, and you are responsible for what you relay. Check your ISP\'s or host\'s terms and your local law first, and consider a VPS rented for the purpose rather than your home connection.'],
+  ['What is the best way to earn from an exit?',
+    'Rent a VPS for it rather than using your home connection. Choose a host whose terms allow VPN or proxy exits (ask their support before buying, since many allow relays but not exits) and whose plan includes plenty of traffic, because data is your main cost. Then set prices that cover the server, the ETH for each claim and your time, offer monthly plans for steadier income, stay online so buyers\' tests pass, list the exit with a clear label, and keep your track record clean. A few exits in different countries reach more buyers than one large one.'],
+  ['Does a VPS make the host responsible instead of me?',
+    'No. Renting a VPS moves the traffic, and the complaints, off your home address, but you remain the customer running the service. The host forwards abuse reports to you, can suspend the server if they go unanswered, and knows who rents it. What you gain is that your household, your home IP and your own accounts stay out of it, and an exit-friendly host is used to handling these reports.'],
+  ['How does a TracVPN exit compare with a big VPN company?',
+    'Big VPNs have many addresses, legal teams and audited no-logging claims. A TracVPN exit offers what they do not: no accounts, payment held in escrow and tested before it is released, a public payment record, many independent operators in different places, and free exits shared by invitation. Like them, a VPS exit uses a datacenter address, which some streaming and banking sites block. Compete on location, reliability, price and the record you build, not on unblocking.'],
   ['Is there a lower-risk way to help?',
     'Run a blind relay. It helps users reach exits they cannot connect to directly by passing along encrypted traffic it cannot read. It never connects to websites, so they see the exit\'s IP address, not yours. The relay does see which peers connect through it, when, and how much data passes. Turn on "Run a relay on this computer" in Settings, use "Run a blind relay" in AgentHub, or run `tracvpn relay`.'],
   ['How can I protect myself from what clients do?',
