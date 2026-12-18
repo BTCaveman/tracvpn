@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.1
+
+- Dashboard: a new FAQ tab with answers for buyers (costs, escrow and testing before paying, refunds, free exits,
+  Everything mode, privacy) and for exit operators (legal exposure, blind relays, getting paid, limits, logging and
+  how to reduce exposure to what clients do). Text only: no change to payments or networking.
+
 ## 0.7.0
 
 This release is built on 0.4.0 and replaces 0.5.0 to 0.6.1. It moves paid plans to TAP on Ethereum (Trac stays
