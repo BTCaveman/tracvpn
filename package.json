@@ -16,7 +16,7 @@
     "@noble/curves": "1.9.7",
     "@noble/hashes": "1.8.2",
     "b4a": "1.8.1",
-    "hyperdht": "6.29.6",
+    "hyperdht": "6.37.0",
     "sodium-native": "5.2.2",
     "trac-crypto-api": "0.1.8",
     "trac-msb": "https://codeload.github.com/Trac-Systems/main_settlement_bus/tar.gz/6c845379db184b3642369fea1741ed7e2dde431b",
