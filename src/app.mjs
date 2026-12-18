@@ -43,9 +43,12 @@ const MAX_PAGE = 200;
 const exitFull = (approved = false) => new AppError('exit_full', `This exit is full for paid devices. Nothing was locked.${approved ? ' The TAP approval used an ETH network fee.' : ''}`);
 const noServiceTest = (approved = false) => new AppError('no_service_test', `This exit does not support a service test before payment. Nothing was locked.${approved ? ' The TAP approval used an ETH network fee.' : ''}`);
 
-// TracVPN's own tip address on Ethereum networks. None yet: "tip --platform" is unavailable there until the project
-// publishes one (operator tips work).
-export const PLATFORM_TIP_EVM = Object.freeze({ ethereum: null, sepolia: null });
+// TracVPN's own tip address on Ethereum networks ("tip --platform"), pinned here so no config or RPC can change it.
+// One address on both: Sepolia TAP has no value.
+export const PLATFORM_TIP_EVM = Object.freeze({
+  ethereum: '0xE4a4AA10d8465c087c34E5E9c3e849C5cdfe2E6d',
+  sepolia: '0xE4a4AA10d8465c087c34E5E9c3e849C5cdfe2E6d',
+});
 
 // The person's own Ethereum RPC from AgentHub's settings (an environment variable). Read once and removed from the
 // environment, so no child process ever sees it (it often embeds an API key).

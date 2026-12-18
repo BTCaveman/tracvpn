@@ -2,7 +2,7 @@
   "spec": 1,
   "id": "tracvpn",
   "name": "TracVPN",
-  "version": "0.7.1",
+  "version": "0.7.2",
   "description": "Peer-to-peer VPN paid in TAP on Ethereum via refundable escrow, or free exits: a per-app SOCKS5 proxy or all traffic (Everything mode).",
   "toolPrefix": "vpn",
   "license": "MIT",
@@ -10,7 +10,7 @@
   "source": {
     "type": "github",
     "repo": "BTCaveman/tracvpn",
-    "tag": "v0.7.1",
+    "tag": "v0.7.2",
     "sha256": "TO_BE_FILLED_BY_REGISTRY_BUILD"
   },
   "runtime": {
@@ -18,32 +18,32 @@
     "install": "npm-ci",
     "assets": {
       "win32-x64": {
-        "file": "tracvpn-helper-0.7.1-win32-x64.zip",
+        "file": "tracvpn-helper-0.7.2-win32-x64.zip",
         "archive": "zip",
         "executable": "tracvpn-helper.exe"
       },
       "win32-arm64": {
-        "file": "tracvpn-helper-0.7.1-win32-arm64.zip",
+        "file": "tracvpn-helper-0.7.2-win32-arm64.zip",
         "archive": "zip",
         "executable": "tracvpn-helper.exe"
       },
       "darwin-arm64": {
-        "file": "tracvpn-helper-0.7.1-darwin-arm64.tar.gz",
+        "file": "tracvpn-helper-0.7.2-darwin-arm64.tar.gz",
         "archive": "tar.gz",
         "executable": "tracvpn-helper"
       },
       "darwin-x64": {
-        "file": "tracvpn-helper-0.7.1-darwin-x64.tar.gz",
+        "file": "tracvpn-helper-0.7.2-darwin-x64.tar.gz",
         "archive": "tar.gz",
         "executable": "tracvpn-helper"
       },
       "linux-x64": {
-        "file": "tracvpn-helper-0.7.1-linux-x64.tar.gz",
+        "file": "tracvpn-helper-0.7.2-linux-x64.tar.gz",
         "archive": "tar.gz",
         "executable": "tracvpn-helper"
       },
       "linux-arm64": {
-        "file": "tracvpn-helper-0.7.1-linux-arm64.tar.gz",
+        "file": "tracvpn-helper-0.7.2-linux-arm64.tar.gz",
         "archive": "tar.gz",
         "executable": "tracvpn-helper"
       }

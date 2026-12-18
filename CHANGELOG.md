@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.2
+
+- `tracvpn tip --platform` now works on Ethereum: TAP tips to TracVPN go to
+  0xE4a4AA10d8465c087c34E5E9c3e849C5cdfe2E6d (pinned in code). No change to payments or networking.
+
 ## 0.7.1
 
 - Dashboard: a new FAQ tab with answers for buyers (costs, escrow and testing before paying, refunds, free exits,
