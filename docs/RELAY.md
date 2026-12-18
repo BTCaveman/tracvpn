@@ -22,7 +22,7 @@ ephemeral range (Linux: 32768-60999, see `sysctl net.ipv4.ip_local_port_range`),
 
 ```sh
 sudo useradd --system --home /var/lib/tracvpn-relay --shell /usr/sbin/nologin tracvpn
-sudo git clone --branch v0.7.0 https://github.com/BTCaveman/tracvpn /opt/tracvpn
+sudo git clone --branch v0.7.1 https://github.com/BTCaveman/tracvpn /opt/tracvpn
 cd /opt/tracvpn && sudo npm ci --omit=dev --ignore-scripts
 sudo install -d -o tracvpn -g tracvpn -m 0700 /var/lib/tracvpn-relay
 # Optional: list it in the public relay directory, and pin the UDP port for a firewall rule.
