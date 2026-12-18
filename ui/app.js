@@ -7,11 +7,12 @@ import { mountHome, openWallet } from './home.js';
 import { mountExits, showExits } from './exits.js';
 import { mountPlans, showPlans, plansSub, loadPlansHead } from './plans.js';
 import { mountSettings, showSettings } from './settings.js';
+import { mountFaq, showFaq } from './faq.js';
 import { mountJobBar, resumeJob } from './money.js';
 import { currentSheet } from './sheet.js';
 
-const VIEWS = ['home', 'exits', 'plans', 'settings'];
-const TITLES = { home: 'Home', exits: 'Exits', plans: 'Plans', settings: 'Settings' };
+const VIEWS = ['home', 'exits', 'plans', 'settings', 'faq'];
+const TITLES = { home: 'Home', exits: 'Exits', plans: 'Plans', settings: 'Settings', faq: 'FAQ' };
 let mounted = false;
 let current = null;
 let sessionEnded = false;
@@ -33,6 +34,7 @@ function route() {
   if (view === 'exits') showExits(sub);
   else if (view === 'plans') { plansSub(sub); showPlans(); }
   else if (view === 'settings') showSettings(sub);
+  else if (view === 'faq') showFaq(sub);
   if (changed) $('#main').scrollTop = 0;
 }
 
@@ -86,6 +88,7 @@ async function boot() {
     mountExits($('#view-exits'));
     mountPlans($('#view-plans'));
     mountSettings($('#view-settings'));
+    mountFaq($('#view-faq'));
     mountJobBar($('#jobbar'));
     window.addEventListener('hashchange', route);
     startOverviewPolling();
