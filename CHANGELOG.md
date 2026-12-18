@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.3
+
+- Security: moves to Trac MSB 0.3.0-beta.9 and its updated Bare runtime libraries (fix for a critical V8 JSON parser bug,
+  CVE-2026-143945). TracVPN never starts Bare itself, so it was not exposed; this keeps its dependencies on the fixed
+  versions. No change to payments or networking.
+
 ## 0.7.2
 
 - Tips to TracVPN now work on Ethereum too (TAP). No change to payments or networking.
