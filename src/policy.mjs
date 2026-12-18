@@ -9,7 +9,8 @@
 //     never a destination;
 //   - resolves names itself with its own DNS client (no hosts file, no search domains, no mDNS), only fully
 //     qualified names, with a timeout and a cap on lookups in flight; connects to the exact address it checked (no
-//     second lookup: DNS rebinding safe); refuses a name if ANY of its addresses is blocked;
+//     second lookup: DNS rebinding safe); refuses a name if ANY of its addresses is blocked; picks up the system's
+//     DNS servers again when its own addresses change or lookups stop being answered (a network change);
 //   - refuses outbound mail, Windows file sharing and common file-sharing ports by default (after Tor's default
 //     exit policy).
 
@@ -95,6 +96,9 @@ export class ExitPolicy {
       }
     }
     const next = [...entries].filter(e => { try { addEntry(new net.BlockList(), e); return true; } catch { return false; } });
+    // Other addresses mean another network, and with it other DNS servers: the DNS client must read them again.
+    const before = new Set(this.self);
+    if (next.length !== before.size || next.some(e => !before.has(e))) this.lookup.renew?.();
     this.self = next;
     this.#rebuild();
     return next.length;
@@ -167,15 +171,33 @@ function addEntry(list, entry) {
 
 // A dedicated DNS client (c-ares, not getaddrinfo): it ignores the hosts file, search domains and mDNS, and does not
 // occupy Node's small file-system thread pool.
-function makeLookup(timeoutMs) {
-  const resolver = new Resolver({ timeout: timeoutMs, tries: 2 });
-  return async (host, { ipv6 }) => {
+//
+// A Resolver keeps the DNS servers the system had when it was created. After a network change those servers are
+// often unreachable, and every name would fail until the exit restarts. So the client is created again (reading
+// the current servers) when renew() is called, and by itself after `renewAfter` lookups in a row got no answer from
+// any server, at most once per `renewEveryMs`. A server that answers "no such name" is working and does not count.
+const UNANSWERED = new Set(['ETIMEOUT', 'ECONNREFUSED', 'ESERVFAIL', 'EREFUSED']);
+
+export function makeLookup(timeoutMs, { createResolver = () => new Resolver({ timeout: timeoutMs, tries: 2 }), renewAfter = 3, renewEveryMs = 30_000, now = Date.now } = {}) {
+  let resolver = null;
+  let unanswered = 0;
+  let renewedAt = -Infinity;
+  const renew = () => { resolver = null; unanswered = 0; renewedAt = now(); };
+  const lookup = async (host, { ipv6 }) => {
     const name = host.replace(/\.$/, '');
-    const [v4, v6] = await Promise.allSettled([resolver.resolve4(name), ipv6 ? resolver.resolve6(name) : Promise.resolve([])]);
+    const r = (resolver ??= createResolver());
+    const [v4, v6] = await Promise.allSettled([r.resolve4(name), ipv6 ? r.resolve6(name) : Promise.resolve([])]);
     const out = [];
     if (v4.status === 'fulfilled') for (const a of v4.value) out.push({ address: a });
     if (v6.status === 'fulfilled') for (const a of v6.value) out.push({ address: a });
+    if (r === resolver) {
+      if (v4.status === 'rejected' && UNANSWERED.has(v4.reason?.code)) {
+        if (++unanswered >= renewAfter && now() - renewedAt >= renewEveryMs) renew();
+      } else unanswered = 0;
+    }
     if (out.length === 0) throw new Error('unresolved');
     return out;
   };
+  lookup.renew = renew;
+  return lookup;
 }
