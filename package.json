@@ -12,7 +12,7 @@
     "test": "node --test test/*.test.mjs"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "1.32.2",
+    "@modelcontextprotocol/sdk": "1.32.3",
     "@noble/curves": "1.9.7",
     "@noble/hashes": "1.8.2",
     "b4a": "1.8.1",
